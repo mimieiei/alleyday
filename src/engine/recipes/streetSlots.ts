@@ -20,20 +20,27 @@ export const STREET_SLOT_POSITIONS: ReadonlyArray<[number, number, number]> = [
 /** 固定免費「街角公佈欄」位置（位於街道左起點人行道內側） */
 export const BULLETIN_BOARD_POSITION: [number, number, number] = [-9.95, 0, 0.58];
 
+type Vec3Tuple = readonly [number, number, number];
+
 /** 4 件全街公共小物槽位（完全避開 6 間店鋪正面視線） */
-export const PUBLIC_PROP_POSITIONS = {
+export const PUBLIC_PROP_POSITIONS: {
+  lamps: readonly [Vec3Tuple, Vec3Tuple, Vec3Tuple];
+  bench: Vec3Tuple;
+  catShelter: Vec3Tuple;
+  vending: Vec3Tuple;
+} = {
   /** 5 次點燈：復古街角路燈組 */
   lamps: [
-    [-6.32, 0, 1.42] as [number, number, number],
-    [0.18, 0, 1.42] as [number, number, number],
-    [6.68, 0, 1.42] as [number, number, number],
+    [-6.32, 0, 1.42],
+    [0.18, 0, 1.42],
+    [6.68, 0, 1.42],
   ],
   /** 15 次點燈：街角木質長椅 */
-  bench: [-3.12, 0, 1.15] as [number, number, number],
+  bench: [-3.12, 0, 1.15],
   /** 35 次點燈：避雨打盹橘貓預設躲雨屋簷處 */
-  catShelter: [-3.15, 0, -0.08] as [number, number, number],
+  catShelter: [-3.15, 0, -0.08],
   /** 70 次點燈：台式復古暖光自動販賣機 */
-  vending: [3.38, 0, -0.32] as [number, number, number],
+  vending: [3.38, 0, -0.32],
 };
 
 /** 預埋相機預設（含 Phase 3 原生桌面 Widget 快照預設 widgetSnapshot） */

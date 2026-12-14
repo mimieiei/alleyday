@@ -17,7 +17,6 @@ export class IsoCamera {
   // 沿街平移中心點（X 軸）
   private currentPanX = -4.75;
   private targetPanX = -4.75;
-  private homePanX = -4.75;
 
   // 正交垂直半高度插值
   private currentHalfH = CAMERA_PRESETS.overview.frustumSize;
@@ -46,14 +45,12 @@ export class IsoCamera {
     this.updateCameraTransform();
   }
 
-  public setHomePanX(x: number, snapNow = false): void {
+  public snapToX(worldX: number): void {
     const preset = CAMERA_PRESETS[this.mode];
-    this.homePanX = THREE.MathUtils.clamp(x, preset.panMin, preset.panMax);
-    if (snapNow) {
-      this.currentPanX = this.homePanX;
-      this.targetPanX = this.homePanX;
-      this.updateCameraTransform();
-    }
+    const clamped = THREE.MathUtils.clamp(worldX, preset.panMin, preset.panMax);
+    this.currentPanX = clamped;
+    this.targetPanX = clamped;
+    this.updateCameraTransform();
   }
 
   public focusX(worldX: number): void {
@@ -64,16 +61,8 @@ export class IsoCamera {
   public setZoomMode(mode: ZoomMode): void {
     this.mode = mode;
     const preset = CAMERA_PRESETS[mode];
-    if (mode === 'overview') {
-      this.targetPanX = THREE.MathUtils.clamp(this.targetPanX, preset.panMin, preset.panMax);
-    } else {
-      this.targetPanX = THREE.MathUtils.clamp(this.targetPanX, preset.panMin, preset.panMax);
-    }
+    this.targetPanX = THREE.MathUtils.clamp(this.targetPanX, preset.panMin, preset.panMax);
     this.recomputeTargetFrustum();
-  }
-
-  public getZoomMode(): ZoomMode {
-    return this.mode;
   }
 
   public panByPixels(deltaX: number): void {

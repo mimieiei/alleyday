@@ -11,7 +11,6 @@ import { TopHud } from './components/TopHud';
 import {
   getLocalizedArchetypeText,
   getLocalizedPublicPropText,
-  syncDocumentLanguage,
   t,
 } from './domain/i18n';
 import { useStreetStore } from './domain/store';
@@ -310,9 +309,8 @@ export default function App() {
     engineRef.current?.syncStreet(store.engineSnapshot);
   }, [store.engineSnapshot]);
 
-  // 語系變更時同步至 document 與 3D 引擎（招租空地木牌與燈箱排版）
+  // 語系變更時同步至 3D 引擎（document.lang 與 title 已由 store 統一同步）
   useEffect(() => {
-    syncDocumentLanguage(locale);
     engineRef.current?.setLocale(locale);
   }, [locale]);
 
@@ -394,7 +392,6 @@ export default function App() {
 
       if (res.leveledUp) {
         engineRef.current?.triggerLevelUp(shopId);
-        store.evaluateMemoryEcho({ isRaining, timeOfDay, justLeveledUp: true });
       } else if (res.isWelcomeBack) {
         engineRef.current?.triggerHeartBurst(shopId);
       }
@@ -449,7 +446,7 @@ export default function App() {
         );
       }
     },
-    [store, locale, isRaining, timeOfDay, showToast]
+    [store, locale, showToast]
   );
 
   const handleUnlightShop = useCallback(
@@ -636,7 +633,7 @@ export default function App() {
         {reactions.map((item) => {
           const isSparrow = item.kind === 'sparrow';
           const isShiba = item.kind === 'shiba';
-          const mainGlyph = isSparrow ? '♪' : isShiba ? '♥' : '♥';
+          const mainGlyph = isSparrow ? '♪' : '♥';
           const leftGlyph = isSparrow ? '♫' : isShiba ? '🐾' : '♥';
           const rightGlyph = isSparrow ? '♪' : '♥';
 

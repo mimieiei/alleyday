@@ -53,7 +53,8 @@ export function parseSignboardTokens(rawText: string, maxSlots = 6): ParsedSignb
       tokens.push({ text: cluster, isAsciiCluster: true });
       i = end;
     } else {
-      const cp = fallback.codePointAt(i)!;
+      const cp = fallback.codePointAt(i);
+      if (cp === undefined) break;
       const charStr = String.fromCodePoint(cp);
       tokens.push({
         text: charStr,
@@ -213,13 +214,14 @@ export function createSquareSignTexture(
   const canvas = document.createElement('canvas');
   canvas.width = 128;
   canvas.height = 128;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 4;
 
   const redraw = (label: string) => {
+    if (!ctx) return;
     ctx.clearRect(0, 0, 128, 128);
 
     ctx.fillStyle = '#EFE3CF';
@@ -288,7 +290,7 @@ export function createVerticalSignboardTexture(
   const canvas = document.createElement('canvas');
   canvas.width = 128;
   canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -297,6 +299,7 @@ export function createVerticalSignboardTexture(
   const redraw = (rawText: string): string => {
     const parsed = parseSignboardTokens(rawText, 6);
     const { tokens, truncatedText } = parsed;
+    if (!ctx) return truncatedText;
 
     ctx.clearRect(0, 0, 128, 256);
 

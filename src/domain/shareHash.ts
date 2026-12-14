@@ -3,6 +3,7 @@ import {
   computeShopLevel,
   computeUnlockedProps,
   formatLocalDate,
+  isRecord,
   sanitizeShopName,
   sanitizeStreetName,
   shiftLocalDate,
@@ -13,6 +14,8 @@ import {
   type AppMode,
   type ArchetypeId,
   type CheckinRecord,
+  type CompactShareArchetypeCode,
+  type CompactSharePaletteCode,
   type CompactSharePayload,
   type CompactShareShop,
   type DecodedShareResult,
@@ -24,7 +27,7 @@ import {
   type StreetState,
 } from './types';
 
-const ARCHETYPE_TO_CODE: Record<ArchetypeId, 'c' | 'd' | 'b' | 'p'> = {
+const ARCHETYPE_TO_CODE: Record<ArchetypeId, CompactShareArchetypeCode> = {
   coffee: 'c',
   diner: 'd',
   bookstore: 'b',
@@ -38,7 +41,7 @@ const CODE_TO_ARCHETYPE: Record<string, ArchetypeId> = {
   p: 'botanical',
 };
 
-const PALETTE_TO_CODE: Record<PaletteVariantId, string> = {
+const PALETTE_TO_CODE: Record<PaletteVariantId, CompactSharePaletteCode> = {
   classic: '0',
   cream: '1',
   brick: '2',
@@ -46,6 +49,14 @@ const PALETTE_TO_CODE: Record<PaletteVariantId, string> = {
   amber: '4',
   slate: '5',
 };
+
+function clampShopLevel(value: unknown): ShopLevel {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return 1;
+  if (value <= 1) return 1;
+  if (value === 2) return 2;
+  if (value === 3) return 3;
+  return 4;
+}
 
 const CODE_TO_PALETTE: Record<string, PaletteVariantId> = {
   '0': 'classic',
@@ -454,11 +465,10 @@ export function decodeStreetShareHash(
     const jsonText = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     const parsed: unknown = JSON.parse(jsonText);
 
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    if (!isRecord(parsed)) {
       return fallbackDemo();
     }
-    const obj = parsed as Record<string, unknown>;
-    if (obj.v !== 1 || !Array.isArray(obj.h) || obj.h.length === 0) {
+    if (parsed.v !== 1 || !Array.isArray(parsed.h) || parsed.h.length === 0) {
       return fallbackDemo();
     }
 
@@ -470,26 +480,24 @@ export function decodeStreetShareHash(
     const checkins: CheckinRecord[] = [];
 
     const rawTime =
-      typeof obj.t === 'number' && Number.isFinite(obj.t) ? Math.max(0, Math.min(23.99, obj.t)) : 20.5;
-    const isRaining = obj.w === 1;
+      typeof parsed.t === 'number' && Number.isFinite(parsed.t) ? Math.max(0, Math.min(23.99, parsed.t)) : 20.5;
+    const isRaining = parsed.w === 1;
 
-    for (const item of obj.h.slice(0, MAX_STREET_SLOTS)) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-      const rec = item as Record<string, unknown>;
-      const archCode = typeof rec.a === 'string' ? rec.a : '';
+    for (const item of parsed.h.slice(0, MAX_STREET_SLOTS)) {
+      if (!isRecord(item)) continue;
+      const archCode = typeof item.a === 'string' ? item.a : '';
       const archetype = CODE_TO_ARCHETYPE[archCode];
       if (!archetype) continue;
 
-      const rawLvl = typeof rec.l === 'number' && Number.isInteger(rec.l) ? rec.l : 1;
-      const level = Math.max(1, Math.min(4, rawLvl)) as ShopLevel;
+      const level = clampShopLevel(item.l);
       const name = sanitizeShopName(
-        typeof rec.n === 'string' ? rec.n : '',
+        typeof item.n === 'string' ? item.n : '',
         getDefaultShopFallbackName(locale)
       );
 
       let slotIndex =
-        typeof rec.i === 'number' && Number.isInteger(rec.i) && rec.i >= 0 && rec.i < MAX_STREET_SLOTS
-          ? rec.i
+        typeof item.i === 'number' && Number.isInteger(item.i) && item.i >= 0 && item.i < MAX_STREET_SLOTS
+          ? item.i
           : shops.length;
       if (usedSlots.has(slotIndex)) {
         let free = -1;
@@ -504,9 +512,9 @@ export function decodeStreetShareHash(
       }
       usedSlots.add(slotIndex);
 
-      const paletteKey = typeof rec.p === 'string' ? rec.p : '0';
+      const paletteKey = typeof item.p === 'string' ? item.p : '0';
       const paletteVariant: PaletteVariantId = CODE_TO_PALETTE[paletteKey] ?? 'classic';
-      const isOpen = rec.o !== 0;
+      const isOpen = item.o !== 0;
       const totalLights = LEVEL_MIN_LIGHTS[level];
       const shopId = `visit_shop_${slotIndex}`;
 
@@ -543,14 +551,14 @@ export function decodeStreetShareHash(
 
     const sumLights = shops.reduce((acc, s) => acc + s.totalLights, 0);
     const totalStreetLights =
-      typeof obj.k === 'number' && Number.isFinite(obj.k) && obj.k >= 0
-        ? Math.max(Math.floor(obj.k), sumLights)
+      typeof parsed.k === 'number' && Number.isFinite(parsed.k) && parsed.k >= 0
+        ? Math.max(Math.floor(parsed.k), sumLights)
         : sumLights;
 
     const state: StreetState = {
       schemaVersion: SCHEMA_VERSION,
       streetName: sanitizeStreetName(
-        typeof obj.s === 'string' ? obj.s : getDefaultStreetName(locale),
+        typeof parsed.s === 'string' ? parsed.s : getDefaultStreetName(locale),
         getDefaultStreetName(locale)
       ),
       activeStreetIndex: 0,

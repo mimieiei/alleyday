@@ -3,6 +3,7 @@ import type {
   ArchetypeId,
   EngineSlotState,
   EngineStreetSnapshot,
+  Locale,
   PaletteVariantId,
   PublicPropId,
   ShopDailyStatus,
@@ -21,11 +22,9 @@ export type {
   SlotStatus,
 };
 
+export type EngineLocale = Locale;
+
 export type ZoomMode = 'overview' | 'closeup';
-
-export type EngineLocale = 'zh-TW' | 'ja' | 'en';
-
-export type AnimalKind = 'cat' | 'shiba' | 'calico' | 'sparrow';
 
 export type CameraPresetName = 'overview' | 'closeup' | 'widgetSnapshot';
 
@@ -76,11 +75,7 @@ export interface StreetAnchorsPayload {
   catEcho: AnchorPoint & { active: boolean };
 }
 
-export interface CatTapEvent {
-  x: number;
-  y: number;
-  timestamp: number;
-}
+export type AnimalKind = 'cat' | 'shiba' | 'calico' | 'sparrow';
 
 export interface AnimalTapEvent {
   kind: AnimalKind;
@@ -181,10 +176,8 @@ export interface StreetEngineController {
   /** 離屏高畫質截圖（明信片 9:16 / 4:5、營業收據 16:7 橫幅、Phase 3 Widget 快照） */
   captureSnapshot(width: number, height: number, options?: SnapshotOptions): string;
   onStats(cb: (stats: EngineStats) => void): () => void;
-  onShopAnchors(cb: (anchors: ShopAnchor[]) => void): () => void;
   onSceneAnchors(cb: (payload: StreetAnchorsPayload) => void): () => void;
-  onCatTap(cb: (event: CatTapEvent) => void): () => void;
-  /** 新增小柴犬／三花貓／白天小麻雀／橘貓統一點擊回呼（供愛心與小音符動畫） */
+  /** 橘貓／小柴犬／三花貓／白天小麻雀統一點擊回呼（供愛心與小音符動畫） */
   onAnimalTap(cb: (event: AnimalTapEvent) => void): () => void;
   onShopTap(cb: (event: ShopTapEvent) => void): () => void;
   onVacantSlotTap(cb: (event: VacantSlotTapEvent) => void): () => void;

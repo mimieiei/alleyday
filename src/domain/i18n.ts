@@ -1,6 +1,5 @@
 import type {
   ArchetypeId,
-  CheckinRecord,
   Locale,
   PaletteVariantId,
   PublicPropId,
@@ -1001,22 +1000,23 @@ export function formatLocalizedEchoWhen(
 }
 
 export function formatLocalizedScheduleLabel(rule: ScheduleRule, locale: Locale): string {
-  if (rule.type === 'daily') {
-    return t(locale, 'shop.scheduleDaily');
+  switch (rule.type) {
+    case 'daily':
+      return t(locale, 'shop.scheduleDaily');
+    case 'weekly_n':
+      return t(locale, 'shop.weeklyTarget', { n: rule.target });
+    case 'weekdays': {
+      if (rule.days.length === 7) return t(locale, 'shop.scheduleDaily');
+      const labels = rule.days.map((d) => (WEEKDAY_SHORT[locale] ?? WEEKDAY_SHORT['zh-TW'])[d]);
+      if (locale === 'en') {
+        return labels.join(', ');
+      }
+      if (locale === 'ja') {
+        return `毎週 ${labels.join('・')}`;
+      }
+      return `每週${labels.join('、')}`;
+    }
   }
-  if (rule.type === 'weekly_n') {
-    return t(locale, 'shop.weeklyTarget', { n: rule.target ?? 3 });
-  }
-  const days = rule.days ?? [1, 2, 3, 4, 5];
-  if (days.length === 7) return t(locale, 'shop.scheduleDaily');
-  const labels = days.map((d) => (WEEKDAY_SHORT[locale] ?? WEEKDAY_SHORT['zh-TW'])[d]);
-  if (locale === 'en') {
-    return labels.join(', ');
-  }
-  if (locale === 'ja') {
-    return `毎週 ${labels.join('・')}`;
-  }
-  return `每週${labels.join('、')}`;
 }
 
 export function formatLocalizedUsualTime(
@@ -1086,5 +1086,3 @@ export function getLocalizedBackupError(
   };
   return map[code][locale] ?? map[code]['zh-TW'];
 }
-
-export type { CheckinRecord };

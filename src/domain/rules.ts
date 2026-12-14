@@ -28,7 +28,6 @@ import {
   type MemoryEcho,
   type PaletteVariantId,
   type PublicPropId,
-  type PublicPropMeta,
   type ScheduleRule,
   type ShopDailyStatus,
   type ShopLevel,
@@ -38,7 +37,9 @@ import {
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-const WEEKDAY_ZH = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'] as const;
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 export function createId(prefix = 'id'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -93,22 +94,19 @@ export function getWeekStartDate(dateStr: string): string {
   return formatLocalDate(d);
 }
 
-export function getHourPeriodZh(hour: number): string {
-  const h = ((hour % 24) + 24) % 24;
-  if (h >= 5 && h < 11) return '早晨';
-  if (h >= 11 && h < 14) return '午間';
-  if (h >= 14 && h < 17.5) return '午後';
-  if (h >= 17.5 && h < 20.5) return '傍晚';
-  if (h >= 20.5 || h < 1) return '深夜';
-  return '凌晨';
-}
-
-export function formatChineseDateLabel(date: Date = new Date()): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  const w = WEEKDAY_ZH[date.getDay()];
-  return `${y}.${m}.${d} ${w}`;
+/** 計算距離下一次本地午夜（+250ms 緩衝）的毫秒數，供跨日定時器刷新 todayStr */
+export function msUntilNextLocalMidnight(now: Date = new Date()): number {
+  const nextMidnight = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+    0,
+    0,
+    0,
+    250
+  );
+  const delta = nextMidnight.getTime() - now.getTime();
+  return Math.max(1000, delta);
 }
 
 export function formatRelativeEchoWhen(
@@ -222,7 +220,7 @@ export function computeShopLevel(totalLights: number, existingLevel: ShopLevel =
   } else if (count >= LEVEL_THRESHOLDS[2]) {
     computed = 2;
   }
-  return (computed > existingLevel ? computed : existingLevel) as ShopLevel;
+  return computed > existingLevel ? computed : existingLevel;
 }
 
 export function getShopLevelProgress(totalLights: number, existingLevel?: ShopLevel): {
@@ -243,7 +241,7 @@ export function getShopLevelProgress(totalLights: number, existingLevel?: ShopLe
       ratio: 1,
     };
   }
-  const nextLevel = (level + 1) as ShopLevel;
+  const nextLevel: ShopLevel = level === 1 ? 2 : level === 2 ? 3 : 4;
   const baseThreshold = LEVEL_THRESHOLDS[level];
   const nextThreshold = LEVEL_THRESHOLDS[nextLevel];
   const span = Math.max(1, nextThreshold - baseThreshold);
@@ -274,44 +272,25 @@ export function computeUnlockedProps(
   return PUBLIC_PROP_CATALOG.map((p) => p.id).filter((id) => unlocked.has(id));
 }
 
-export function getNextPublicProp(totalStreetLights: number): (PublicPropMeta & { remaining: number }) | null {
-  for (const prop of PUBLIC_PROP_CATALOG) {
-    if (totalStreetLights < prop.threshold) {
-      return {
-        ...prop,
-        remaining: prop.threshold - totalStreetLights,
-      };
-    }
-  }
-  return null;
-}
-
 export function normalizeScheduleRule(rule?: ScheduleRule): ScheduleRule {
   if (!rule) return { type: 'daily' };
-  if (rule.type === 'weekly_n') {
-    const target = Math.min(7, Math.max(1, Math.round(rule.target ?? 3)));
-    return { type: 'weekly_n', target };
+  switch (rule.type) {
+    case 'weekly_n': {
+      const target = Math.min(7, Math.max(1, Math.round(rule.target)));
+      return { type: 'weekly_n', target };
+    }
+    case 'weekdays': {
+      const validDays = Array.from(
+        new Set(rule.days.map((d) => Math.floor(d)).filter((d) => d >= 0 && d <= 6))
+      ).sort((a, b) => a - b);
+      return {
+        type: 'weekdays',
+        days: validDays.length > 0 ? validDays : [1, 2, 3, 4, 5],
+      };
+    }
+    case 'daily':
+      return { type: 'daily' };
   }
-  if (rule.type === 'weekdays') {
-    const validDays = Array.from(
-      new Set((rule.days ?? [1, 2, 3, 4, 5]).map((d) => Math.floor(d)).filter((d) => d >= 0 && d <= 6))
-    ).sort((a, b) => a - b);
-    return {
-      type: 'weekdays',
-      days: validDays.length > 0 ? validDays : [1, 2, 3, 4, 5],
-    };
-  }
-  return { type: 'daily' };
-}
-
-export function formatScheduleLabel(rule: ScheduleRule): string {
-  const normalized = normalizeScheduleRule(rule);
-  if (normalized.type === 'daily') return '每日營業';
-  if (normalized.type === 'weekly_n') return `每週 ${normalized.target ?? 3} 次`;
-  const days = normalized.days ?? [];
-  if (days.length === 7) return '每日營業';
-  const labels = days.map((d) => WEEKDAY_ZH[d].replace('週', ''));
-  return `每週${labels.join('、')}`;
 }
 
 /** 計算指定店鋪於該週（週一至週日）已點燈的獨特天數 */
@@ -338,17 +317,21 @@ export function isShopScheduledForDate(
   dateStr: string
 ): boolean {
   const rule = normalizeScheduleRule(shop.schedule);
-  if (rule.type === 'daily') return true;
-  if (rule.type === 'weekdays') {
-    const parsed = parseLocalDate(dateStr);
-    if (Number.isNaN(parsed.getTime())) return true;
-    return (rule.days ?? []).includes(parsed.getDay());
+  switch (rule.type) {
+    case 'daily':
+      return true;
+    case 'weekdays': {
+      const parsed = parseLocalDate(dateStr);
+      if (Number.isNaN(parsed.getTime())) return true;
+      return rule.days.includes(parsed.getDay());
+    }
+    case 'weekly_n': {
+      // weekly_n：若今天已點燈算今日營業；否則若本週已達目標次數則今日為例行公休
+      if (shop.lastLitDate === dateStr) return true;
+      const weeklyCount = getWeeklyCheckinCount(shop.id, checkins, dateStr);
+      return weeklyCount < rule.target;
+    }
   }
-  // weekly_n：若今天已點燈算今日營業；否則若本週已達目標次數則今日為例行公休
-  if (shop.lastLitDate === dateStr) return true;
-  const target = rule.target ?? 3;
-  const weeklyCount = getWeeklyCheckinCount(shop.id, checkins, dateStr);
-  return weeklyCount < target;
 }
 
 /** 判定單店今日狀態：open / today_rest / scheduled_rest */

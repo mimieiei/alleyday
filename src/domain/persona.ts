@@ -339,7 +339,10 @@ export function findDominantArchetype(
     }
   }
 
-  const entries = (Object.entries(weights) as Array<[ArchetypeId, number]>).sort((a, b) => b[1] - a[1]);
+  const archetypeIds: readonly ArchetypeId[] = ['coffee', 'diner', 'bookstore', 'botanical'];
+  const entries: Array<[ArchetypeId, number]> = archetypeIds
+    .map((id): [ArchetypeId, number] => [id, weights[id]])
+    .sort((a, b) => b[1] - a[1]);
   const [topArch, topWeight] = entries[0];
   const secondWeight = entries[1][1];
 

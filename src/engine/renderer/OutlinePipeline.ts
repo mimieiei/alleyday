@@ -236,45 +236,48 @@ export class OutlinePipeline {
     renderer.render(scene, camera);
     totalDrawCalls += renderer.info.render.calls;
 
-    // Pass 2: ObjectID + Depth 渲染至 idTarget（支援單體 objectId 與批次頂點 aObjectId）
+    // Pass 2: ObjectID + Depth 渲染至 idTarget（try/finally 保證任何錯誤下必定還原材質與可見度）
     const hiddenObjects: THREE.Object3D[] = [];
     const swappedMeshes: Array<{ mesh: THREE.Mesh; origMat: THREE.Material | THREE.Material[] }> = [];
 
-    scene.traverse((obj) => {
-      if (!obj.visible) return;
-      if (obj instanceof THREE.Mesh) {
-        if (obj.userData.useVertexObjectId) {
-          swappedMeshes.push({ mesh: obj, origMat: obj.material });
-          obj.material = this.batchedIdMaterial;
-        } else {
-          const oid = obj.userData.objectId as number | undefined;
-          if (oid && oid > 0) {
-            const breezeAmp = (obj.userData.breezeAmp as number | undefined) ?? 0;
+    try {
+      scene.traverse((obj) => {
+        if (!obj.visible) return;
+        if (obj instanceof THREE.Mesh) {
+          if (obj.userData.useVertexObjectId) {
             swappedMeshes.push({ mesh: obj, origMat: obj.material });
-            obj.material = this.getIdMaterial(oid, breezeAmp);
+            obj.material = this.batchedIdMaterial;
           } else {
-            hiddenObjects.push(obj);
-            obj.visible = false;
+            const rawOid: unknown = obj.userData.objectId;
+            if (typeof rawOid === 'number' && rawOid > 0) {
+              const rawBreeze: unknown = obj.userData.breezeAmp;
+              const breezeAmp = typeof rawBreeze === 'number' ? rawBreeze : 0;
+              swappedMeshes.push({ mesh: obj, origMat: obj.material });
+              obj.material = this.getIdMaterial(rawOid, breezeAmp);
+            } else {
+              hiddenObjects.push(obj);
+              obj.visible = false;
+            }
           }
+        } else if (obj instanceof THREE.LineSegments || obj instanceof THREE.Points) {
+          hiddenObjects.push(obj);
+          obj.visible = false;
         }
-      } else if (obj instanceof THREE.LineSegments || obj instanceof THREE.Points) {
-        hiddenObjects.push(obj);
-        obj.visible = false;
+      });
+
+      renderer.setRenderTarget(this.idTarget);
+      this.clearColorTemp.setRGB(0, 0, 0);
+      renderer.setClearColor(this.clearColorTemp, 0);
+      renderer.clear(true, true, false);
+      renderer.render(scene, camera);
+      totalDrawCalls += renderer.info.render.calls;
+    } finally {
+      for (const item of swappedMeshes) {
+        item.mesh.material = item.origMat;
       }
-    });
-
-    renderer.setRenderTarget(this.idTarget);
-    this.clearColorTemp.setRGB(0, 0, 0);
-    renderer.setClearColor(this.clearColorTemp, 0);
-    renderer.clear(true, true, false);
-    renderer.render(scene, camera);
-    totalDrawCalls += renderer.info.render.calls;
-
-    for (const item of swappedMeshes) {
-      item.mesh.material = item.origMat;
-    }
-    for (const obj of hiddenObjects) {
-      obj.visible = true;
+      for (const obj of hiddenObjects) {
+        obj.visible = true;
+      }
     }
 
     // Pass 3: 全螢幕外輪廓與紙紋合成至畫面或離屏快照目標

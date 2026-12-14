@@ -243,8 +243,8 @@ function drawWrappedText(
             continue;
           }
           const currChars = Array.from(current);
-          if (currChars.length > 1) {
-            const carry = currChars.pop() as string;
+          const carry = currChars.length > 1 ? currChars.pop() : undefined;
+          if (carry !== undefined) {
             lines.push(currChars.join(''));
             current = carry + ch;
           } else {

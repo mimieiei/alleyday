@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import type {
   AnimalTapEvent,
-  CatTapEvent,
   EngineLocale,
   EngineStats,
   EngineStreetSnapshot,
@@ -136,9 +135,7 @@ export class StreetRenderer implements StreetEngineController {
 
   // 回呼集合
   private readonly statsListeners = new Set<(stats: EngineStats) => void>();
-  private readonly anchorListeners = new Set<(anchors: ShopAnchor[]) => void>();
   private readonly sceneAnchorListeners = new Set<(payload: StreetAnchorsPayload) => void>();
-  private readonly catTapListeners = new Set<(event: CatTapEvent) => void>();
   private readonly animalTapListeners = new Set<(event: AnimalTapEvent) => void>();
   private readonly shopTapListeners = new Set<(event: ShopTapEvent) => void>();
   private readonly vacantTapListeners = new Set<(event: VacantSlotTapEvent) => void>();
@@ -269,10 +266,8 @@ export class StreetRenderer implements StreetEngineController {
   public syncStreet(snapshot: EngineStreetSnapshot): void {
     if (this.disposed) return;
 
-    // 若快照攜帶 locale，同步更新招租空地木牌語系
-    const snapLocale = (snapshot as EngineStreetSnapshot & { locale?: EngineLocale }).locale;
-    if (snapLocale && snapLocale !== this.locale) {
-      this.setLocale(snapLocale);
+    if (snapshot.locale !== this.locale) {
+      this.setLocale(snapshot.locale);
     }
 
     const occupiedSlots: number[] = [];
@@ -321,7 +316,7 @@ export class StreetRenderer implements StreetEngineController {
           existing.dispose();
           this.shopsById.delete(existing.id);
         }
-        handle = assemblePhase1Shop(slotState, this.meshCtx, this.animTimeUniform);
+        handle = assemblePhase1Shop(idx, nextShop, this.meshCtx, this.animTimeUniform);
         this.shopsBySlot.set(idx, handle);
         this.shopsById.set(handle.id, handle);
         this.scene.add(handle.group);
@@ -363,7 +358,7 @@ export class StreetRenderer implements StreetEngineController {
     // 首次同步街道時自動將相機精準置中於已建店鋪幾何中心
     if (!this.hasInitializedCameraCenter && occupiedSlots.length > 0) {
       const center = this.computeOccupiedCenterX();
-      this.isoCamera.setHomePanX(center, true);
+      this.isoCamera.snapToX(center);
       this.hasInitializedCameraCenter = true;
     }
 
@@ -508,68 +503,68 @@ export class StreetRenderer implements StreetEngineController {
     const w = Math.max(64, Math.min(2048, Math.round(width)));
     const h = Math.max(64, Math.min(2048, Math.round(height)));
 
-    // 暫存當前狀態（若快照指定特定時段或天氣則暫時切換）
     const prevTime = this.timeOfDay;
     const prevRain = this.isRaining;
     const useTime = options?.timeOfDay ?? prevTime;
     const useRain = options?.isRaining ?? prevRain;
+    const atmosphereChanged = useTime !== prevTime || useRain !== prevRain;
 
-    if (useTime !== prevTime || useRain !== prevRain) {
-      this.timeOfDay = useTime;
-      this.isRaining = useRain;
-      this.rainSystem.setEnabled(useRain);
-      this.syncAtmosphereUniforms();
+    let outTarget: THREE.WebGLRenderTarget | null = null;
+    try {
+      if (atmosphereChanged) {
+        this.timeOfDay = useTime;
+        this.isRaining = useRain;
+        this.rainSystem.setEnabled(useRain);
+        this.syncAtmosphereUniforms();
+      }
+
+      const { centerX, spanX } = this.computeOccupiedBounds();
+      const snapCam = this.isoCamera.buildSnapshotCamera(
+        w,
+        h,
+        centerX,
+        spanX,
+        options?.preset ?? 'overview'
+      );
+
+      outTarget = new THREE.WebGLRenderTarget(w, h, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+      });
+
+      this.outlinePipeline.setSize(w, h, 1);
+      this.outlinePipeline.render(this.renderer, this.scene, snapCam, this.atmosphere.paperColor, outTarget);
+
+      const pixels = new Uint8Array(w * h * 4);
+      this.renderer.readRenderTargetPixels(outTarget, 0, 0, w, h, pixels);
+
+      const snapCanvas = document.createElement('canvas');
+      snapCanvas.width = w;
+      snapCanvas.height = h;
+      const ctx2d = snapCanvas.getContext('2d');
+      if (!ctx2d) return '';
+
+      const imgData = ctx2d.createImageData(w, h);
+      const rowStride = w * 4;
+      for (let y = 0; y < h; y++) {
+        const srcRow = (h - 1 - y) * rowStride;
+        const dstRow = y * rowStride;
+        imgData.data.set(pixels.subarray(srcRow, srcRow + rowStride), dstRow);
+      }
+      ctx2d.putImageData(imgData, 0, 0);
+      return snapCanvas.toDataURL('image/png');
+    } finally {
+      outTarget?.dispose();
+      if (atmosphereChanged) {
+        this.timeOfDay = prevTime;
+        this.isRaining = prevRain;
+        this.rainSystem.setEnabled(prevRain);
+        this.syncAtmosphereUniforms();
+      }
+      this.outlinePipeline.setSize(this.currentCssW, this.currentCssH, this.currentDpr);
+      this.renderOnce();
     }
-
-    // 依已建店鋪跨距建構黃金取景正交相機
-    const { centerX, spanX } = this.computeOccupiedBounds();
-    const snapCam = this.isoCamera.buildSnapshotCamera(
-      w,
-      h,
-      centerX,
-      spanX,
-      options?.preset ?? 'overview'
-    );
-
-    const outTarget = new THREE.WebGLRenderTarget(w, h, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-    });
-
-    this.outlinePipeline.setSize(w, h, 1);
-    this.outlinePipeline.render(this.renderer, this.scene, snapCam, this.atmosphere.paperColor, outTarget);
-
-    // 讀回像素並翻轉 Y 軸繪入離屏 2D Canvas 輸出 PNG DataURL
-    const pixels = new Uint8Array(w * h * 4);
-    this.renderer.readRenderTargetPixels(outTarget, 0, 0, w, h, pixels);
-    outTarget.dispose();
-
-    const snapCanvas = document.createElement('canvas');
-    snapCanvas.width = w;
-    snapCanvas.height = h;
-    const ctx2d = snapCanvas.getContext('2d')!;
-    const imgData = ctx2d.createImageData(w, h);
-    const rowStride = w * 4;
-    for (let y = 0; y < h; y++) {
-      const srcRow = (h - 1 - y) * rowStride;
-      const dstRow = y * rowStride;
-      imgData.data.set(pixels.subarray(srcRow, srcRow + rowStride), dstRow);
-    }
-    ctx2d.putImageData(imgData, 0, 0);
-    const dataUrl = snapCanvas.toDataURL('image/png');
-
-    // 還原主畫面渲染狀態與尺寸
-    if (useTime !== prevTime || useRain !== prevRain) {
-      this.timeOfDay = prevTime;
-      this.isRaining = prevRain;
-      this.rainSystem.setEnabled(prevRain);
-      this.syncAtmosphereUniforms();
-    }
-    this.outlinePipeline.setSize(this.currentCssW, this.currentCssH, this.currentDpr);
-    this.renderOnce();
-
-    return dataUrl;
   }
 
   // ==================== 事件訂閱 ====================
@@ -586,26 +581,11 @@ export class StreetRenderer implements StreetEngineController {
     };
   }
 
-  public onShopAnchors(cb: (anchors: ShopAnchor[]) => void): () => void {
-    this.anchorListeners.add(cb);
-    cb(this.computeSceneAnchors().shops);
-    return () => {
-      this.anchorListeners.delete(cb);
-    };
-  }
-
   public onSceneAnchors(cb: (payload: StreetAnchorsPayload) => void): () => void {
     this.sceneAnchorListeners.add(cb);
     cb(this.computeSceneAnchors());
     return () => {
       this.sceneAnchorListeners.delete(cb);
-    };
-  }
-
-  public onCatTap(cb: (event: CatTapEvent) => void): () => void {
-    this.catTapListeners.add(cb);
-    return () => {
-      this.catTapListeners.delete(cb);
     };
   }
 
@@ -690,9 +670,7 @@ export class StreetRenderer implements StreetEngineController {
     this.renderer.dispose();
 
     this.statsListeners.clear();
-    this.anchorListeners.clear();
     this.sceneAnchorListeners.clear();
-    this.catTapListeners.clear();
     this.animalTapListeners.clear();
     this.shopTapListeners.clear();
     this.vacantTapListeners.clear();
@@ -1003,11 +981,8 @@ export class StreetRenderer implements StreetEngineController {
   }
 
   private emitAllAnchors(): void {
-    if (this.anchorListeners.size === 0 && this.sceneAnchorListeners.size === 0) return;
+    if (this.sceneAnchorListeners.size === 0) return;
     const payload = this.computeSceneAnchors();
-    for (const cb of this.anchorListeners) {
-      cb(payload.shops);
-    }
     for (const cb of this.sceneAnchorListeners) {
       cb(payload);
     }
@@ -1070,17 +1045,19 @@ export class StreetRenderer implements StreetEngineController {
     this.pointerNdc.set(x, y);
     this.raycaster.setFromCamera(this.pointerNdc, this.isoCamera.camera);
 
-    // 1. 優先檢測橘貓（點擊輕跳冒愛心，同時相容 onCatTap 與 onAnimalTap）
+    // 1. 優先檢測橘貓（點擊輕跳冒愛心）
     if (this.publicProps.cat.group.visible) {
       const catHits = this.raycaster.intersectObject(this.publicProps.cat.hitMesh, false);
       if (catHits.length > 0) {
         this.publicProps.cat.triggerHop();
         this.publicProps.cat.getHeadWorldPosition(this.tempVec3);
         const screen = this.isoCamera.projectWorldToScreen(this.tempVec3);
-        const now = performance.now();
-        const event: CatTapEvent = { x: screen.x, y: screen.y, timestamp: now };
-        for (const cb of this.catTapListeners) cb(event);
-        const animalEvent: AnimalTapEvent = { kind: 'cat', x: screen.x, y: screen.y, timestamp: now };
+        const animalEvent: AnimalTapEvent = {
+          kind: 'cat',
+          x: screen.x,
+          y: screen.y,
+          timestamp: performance.now(),
+        };
         for (const cb of this.animalTapListeners) cb(animalEvent);
         this.wake(IDLE_SLEEP_SECONDS);
         return;
@@ -1112,11 +1089,11 @@ export class StreetRenderer implements StreetEngineController {
     if (shopHitMeshes.length > 0) {
       const shopHits = this.raycaster.intersectObjects(shopHitMeshes, false);
       if (shopHits.length > 0) {
-        const hitObj = shopHits[0].object;
-        const shopId = hitObj.userData.shopId as string;
-        const slotIndex = hitObj.userData.slotIndex as number;
-        const evt: ShopTapEvent = { shopId, slotIndex, x: clientX - rect.left, y: clientY - rect.top };
-        for (const cb of this.shopTapListeners) cb(evt);
+        const { shopId, slotIndex } = shopHits[0].object.userData;
+        if (typeof shopId === 'string' && typeof slotIndex === 'number') {
+          const evt: ShopTapEvent = { shopId, slotIndex, x: clientX - rect.left, y: clientY - rect.top };
+          for (const cb of this.shopTapListeners) cb(evt);
+        }
         return;
       }
     }
@@ -1126,9 +1103,15 @@ export class StreetRenderer implements StreetEngineController {
     if (visibleLots.length > 0) {
       const lotHits = this.raycaster.intersectObjects(visibleLots, false);
       if (lotHits.length > 0) {
-        const slotIndex = lotHits[0].object.userData.vacantSlotIndex as number;
-        const evt: VacantSlotTapEvent = { slotIndex, x: clientX - rect.left, y: clientY - rect.top };
-        for (const cb of this.vacantTapListeners) cb(evt);
+        const { vacantSlotIndex } = lotHits[0].object.userData;
+        if (typeof vacantSlotIndex === 'number') {
+          const evt: VacantSlotTapEvent = {
+            slotIndex: vacantSlotIndex,
+            x: clientX - rect.left,
+            y: clientY - rect.top,
+          };
+          for (const cb of this.vacantTapListeners) cb(evt);
+        }
         return;
       }
     }

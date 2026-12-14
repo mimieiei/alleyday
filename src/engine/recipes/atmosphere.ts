@@ -304,11 +304,3 @@ export function formatTimeOfDay(hour: number): string {
   const m = Math.floor((norm - h) * 60);
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
-
-export function getAtmospherePeriodLabel(hour: number, isRaining: boolean): string {
-  const norm = ((hour % 24) + 24) % 24;
-  if (norm >= 5.5 && norm < 10.5) return isRaining ? '清晨微雨' : '清晨微光';
-  if (norm >= 10.5 && norm < 16.5) return isRaining ? '午後細雨' : '午後暖陽';
-  if (norm >= 16.5 && norm < 19.25) return isRaining ? '黃昏陣雨' : '黃昏餘暉';
-  return isRaining ? '深夜微雨' : '深夜星光';
-}

@@ -1,8 +1,10 @@
+import { getLocalizedBackupError } from './i18n';
 import {
   computeShopLevel,
   computeUnlockedProps,
   createId,
   formatLocalDate,
+  isRecord,
   normalizeScheduleRule,
   sanitizeMemoContent,
   sanitizeShopName,
@@ -15,6 +17,7 @@ import {
   type BackupPayload,
   type CheckinRecord,
   type HabitShop,
+  type Locale,
   type MemoNote,
   type PaletteVariantId,
   type PublicPropId,
@@ -32,39 +35,82 @@ const IDB_STORE = 'street_kv';
 const IDB_KEY = 'street_state_v1';
 const LS_KEY = 'alleyday_street_state_v1';
 
-const VALID_ARCHETYPES = new Set<ArchetypeId>(['coffee', 'diner', 'bookstore', 'botanical']);
-const VALID_PALETTES = new Set<PaletteVariantId>(['classic', 'cream', 'brick', 'sage', 'amber', 'slate']);
-const VALID_PROPS = new Set<PublicPropId>(['lamp', 'bench', 'cat', 'vending']);
-const VALID_THEMES = new Set<ThemeId>(['taipei_daily', 'snow_night', 'sakura_breeze']);
-const VALID_WEATHER = new Set<WeatherOverride>(['auto', 'clear', 'drizzle']);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function isValidDateString(value: unknown): value is string {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 
-function deepClone<T>(value: T): T {
+function isArchetypeId(value: unknown): value is ArchetypeId {
+  return value === 'coffee' || value === 'diner' || value === 'bookstore' || value === 'botanical';
+}
+
+function isPaletteVariantId(value: unknown): value is PaletteVariantId {
+  return (
+    value === 'classic' ||
+    value === 'cream' ||
+    value === 'brick' ||
+    value === 'sage' ||
+    value === 'amber' ||
+    value === 'slate'
+  );
+}
+
+function isPublicPropId(value: unknown): value is PublicPropId {
+  return value === 'lamp' || value === 'bench' || value === 'cat' || value === 'vending';
+}
+
+function isThemeId(value: unknown): value is ThemeId {
+  return value === 'taipei_daily' || value === 'snow_night' || value === 'sakura_breeze';
+}
+
+function isWeatherOverride(value: unknown): value is WeatherOverride {
+  return value === 'auto' || value === 'clear' || value === 'drizzle';
+}
+
+function parseShopLevel(value: unknown): ShopLevel | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const floored = Math.floor(value);
+  if (floored === 1 || floored === 2 || floored === 3 || floored === 4) {
+    return floored;
+  }
+  return null;
+}
+
+function parseScheduleRule(raw: unknown): ScheduleRule {
+  if (!isRecord(raw)) return { type: 'daily' };
+  if (raw.type === 'weekly_n') {
+    const target = typeof raw.target === 'number' && Number.isFinite(raw.target) ? raw.target : 3;
+    return normalizeScheduleRule({ type: 'weekly_n', target });
+  }
+  if (raw.type === 'weekdays') {
+    const days = Array.isArray(raw.days)
+      ? raw.days.filter((d): d is number => typeof d === 'number' && Number.isFinite(d))
+      : [1, 2, 3, 4, 5];
+    return normalizeScheduleRule({ type: 'weekdays', days });
+  }
+  return { type: 'daily' };
+}
+
+function cloneStreetState(value: StreetState): StreetState {
   if (typeof structuredClone === 'function') {
     return structuredClone(value);
   }
-  return JSON.parse(JSON.stringify(value)) as T;
+  const cloned = validateAndNormalizeStreetState(JSON.parse(JSON.stringify(value)));
+  return cloned.ok ? cloned.state : value;
 }
 
 /**
  * 嚴格驗證並正規化 StreetState（供 IndexedDB 讀取與 JSON 備份匯入共用）
  */
 export function validateAndNormalizeStreetState(
-  raw: unknown
+  raw: unknown,
+  locale: Locale = 'zh-TW'
 ): { ok: true; state: StreetState } | { ok: false; error: string } {
   if (!isRecord(raw)) {
-    return { ok: false, error: '資料格式錯誤：根物件無效' };
+    return { ok: false, error: getLocalizedBackupError('invalid_root', locale) };
   }
 
   if (!Array.isArray(raw.shops)) {
-    return { ok: false, error: '資料格式錯誤：缺少 shops 陣列' };
+    return { ok: false, error: getLocalizedBackupError('missing_shops', locale) };
   }
 
   const now = Date.now();
@@ -74,10 +120,10 @@ export function validateAndNormalizeStreetState(
   for (const item of raw.shops) {
     if (!isRecord(item)) continue;
     const rawArch = item.archetype;
-    if (typeof rawArch !== 'string' || !VALID_ARCHETYPES.has(rawArch as ArchetypeId)) {
+    if (!isArchetypeId(rawArch)) {
       return { ok: false, error: `無效的店鋪原型：${String(rawArch)}` };
     }
-    const archetype = rawArch as ArchetypeId;
+    const archetype = rawArch;
     const deletedAt = typeof item.deletedAt === 'number' && Number.isFinite(item.deletedAt) ? item.deletedAt : null;
 
     let slotIndex =
@@ -105,18 +151,14 @@ export function validateAndNormalizeStreetState(
       typeof item.totalLights === 'number' && Number.isFinite(item.totalLights) && item.totalLights >= 0
         ? Math.floor(item.totalLights)
         : 0;
-    const rawLevel =
-      typeof item.level === 'number' && item.level >= 1 && item.level <= 4
-        ? (Math.floor(item.level) as ShopLevel)
-        : 1;
+    const rawLevel = parseShopLevel(item.level) ?? 1;
     const level = computeShopLevel(totalLights, rawLevel);
 
-    const paletteRaw = typeof item.paletteVariant === 'string' ? item.paletteVariant : 'classic';
-    const paletteVariant: PaletteVariantId = VALID_PALETTES.has(paletteRaw as PaletteVariantId)
-      ? (paletteRaw as PaletteVariantId)
+    const paletteVariant: PaletteVariantId = isPaletteVariantId(item.paletteVariant)
+      ? item.paletteVariant
       : 'classic';
 
-    const scheduleRaw = isRecord(item.schedule) ? (item.schedule as unknown as ScheduleRule) : undefined;
+    const schedule = parseScheduleRule(item.schedule);
     const shopId = typeof item.id === 'string' && item.id.trim().length > 0 ? item.id.trim() : createId('shop');
 
     shops.push({
@@ -126,7 +168,7 @@ export function validateAndNormalizeStreetState(
       name: sanitizeShopName(typeof item.name === 'string' ? item.name : ''),
       iconKey: typeof item.iconKey === 'string' && item.iconKey.trim() ? item.iconKey.trim() : archetype,
       paletteVariant,
-      schedule: normalizeScheduleRule(scheduleRaw),
+      schedule,
       totalLights,
       level,
       lastLitDate: isValidDateString(item.lastLitDate) ? item.lastLitDate : null,
@@ -150,10 +192,7 @@ export function validateAndNormalizeStreetState(
         shopId: item.shopId,
         date: item.date,
         hourOfDay,
-        leveledUpTo:
-          typeof item.leveledUpTo === 'number' && item.leveledUpTo >= 1 && item.leveledUpTo <= 4
-            ? (Math.floor(item.leveledUpTo) as ShopLevel)
-            : null,
+        leveledUpTo: parseShopLevel(item.leveledUpTo),
         isWelcomeBack: Boolean(item.isWelcomeBack),
         createdAt: typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : now,
       });
@@ -189,18 +228,14 @@ export function validateAndNormalizeStreetState(
   const totalStreetLights = Math.max(rawTotalLights, sumShopLights);
 
   const rawProps: PublicPropId[] = Array.isArray(raw.unlockedProps)
-    ? raw.unlockedProps.filter((p): p is PublicPropId => typeof p === 'string' && VALID_PROPS.has(p as PublicPropId))
+    ? raw.unlockedProps.filter(isPublicPropId)
     : [];
   const unlockedProps = computeUnlockedProps(totalStreetLights, rawProps);
 
-  const themeId: ThemeId =
-    typeof raw.themeId === 'string' && VALID_THEMES.has(raw.themeId as ThemeId)
-      ? (raw.themeId as ThemeId)
-      : 'taipei_daily';
-  const weatherOverride: WeatherOverride =
-    typeof raw.weatherOverride === 'string' && VALID_WEATHER.has(raw.weatherOverride as WeatherOverride)
-      ? (raw.weatherOverride as WeatherOverride)
-      : 'auto';
+  const themeId: ThemeId = isThemeId(raw.themeId) ? raw.themeId : 'taipei_daily';
+  const weatherOverride: WeatherOverride = isWeatherOverride(raw.weatherOverride)
+    ? raw.weatherOverride
+    : 'auto';
 
   const normalized: StreetState = {
     schemaVersion: SCHEMA_VERSION,
@@ -231,15 +266,15 @@ export class MemoryStorageAdapter implements StorageAdapter {
   private snapshot: StreetState | null;
 
   constructor(initialState: StreetState | null = null) {
-    this.snapshot = initialState ? deepClone(initialState) : null;
+    this.snapshot = initialState ? cloneStreetState(initialState) : null;
   }
 
   async load(): Promise<StreetState | null> {
-    return this.snapshot ? deepClone(this.snapshot) : null;
+    return this.snapshot ? cloneStreetState(this.snapshot) : null;
   }
 
   async save(state: StreetState): Promise<void> {
-    this.snapshot = deepClone(state);
+    this.snapshot = cloneStreetState(state);
   }
 
   async clear(): Promise<void> {
@@ -349,7 +384,7 @@ export class IndexedDBStorageAdapter implements StorageAdapter {
   }
 
   async save(state: StreetState): Promise<void> {
-    const cloned = deepClone(state);
+    const cloned = cloneStreetState(state);
     try {
       const db = await this.openDb();
       if (!db) {
@@ -435,31 +470,32 @@ export function exportStreetBackupJson(state: StreetState): string {
 
 /** 嚴格驗證並解析匯入的 JSON 備份檔案 */
 export function importStreetBackupJson(
-  jsonText: string
+  jsonText: string,
+  locale: Locale = 'zh-TW'
 ): { ok: true; state: StreetState } | { ok: false; error: string } {
   if (typeof jsonText !== 'string' || !jsonText.trim()) {
-    return { ok: false, error: '備份內容為空，請選擇有效的 JSON 備份檔' };
+    return { ok: false, error: getLocalizedBackupError('empty', locale) };
   }
   if (jsonText.length > 5 * 1024 * 1024) {
-    return { ok: false, error: '備份檔超過 5MB 上限，請確認檔案是否正確' };
+    return { ok: false, error: getLocalizedBackupError('too_large', locale) };
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonText);
   } catch {
-    return { ok: false, error: 'JSON 語法解析失敗，檔案可能不完整或已損毀' };
+    return { ok: false, error: getLocalizedBackupError('invalid_json', locale) };
   }
 
   if (!isRecord(parsed)) {
-    return { ok: false, error: '備份格式不符：預期為 JSON 物件' };
+    return { ok: false, error: getLocalizedBackupError('invalid_root', locale) };
   }
 
   // 支援標準 BackupPayload 結構或直接傳入 StreetState
   if (parsed.app !== undefined && parsed.app !== 'alleyday') {
-    return { ok: false, error: '這不是《小街日常》(Alleyday) 的備份檔案' };
+    return { ok: false, error: getLocalizedBackupError('wrong_app', locale) };
   }
 
   const candidate = parsed.app === 'alleyday' && isRecord(parsed.state) ? parsed.state : parsed;
-  return validateAndNormalizeStreetState(candidate);
+  return validateAndNormalizeStreetState(candidate, locale);
 }

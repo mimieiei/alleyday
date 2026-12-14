@@ -24,6 +24,7 @@ import {
   getShopDailyStatus as getShopDailyStatusRule,
   getShopLevelProgress as getShopLevelProgressRule,
   getWeeklyCheckinCount,
+  msUntilNextLocalMidnight,
   normalizeScheduleRule,
   sanitizeMemoContent,
   sanitizeShopName,
@@ -56,10 +57,56 @@ import {
   type StorageAdapter,
   type StreetState,
   type StreetStoreApi,
-  type ThemeId,
   type UpdateShopInput,
-  type WeatherOverride,
 } from './types';
+
+export interface HydrationDecision {
+  nextState: StreetState;
+  shouldAdoptLoaded: boolean;
+  shouldPersistCurrent: boolean;
+}
+
+/**
+ * 解決 DOM-first 視窗期內本機操作與非同步 IndexedDB 載入之間的競態：
+ * 1. 若用戶在 IDB 載入完成前已執行打卡／寫便條／改名等變更（isDirty = true），絕不以舊 IDB 覆蓋，並立即回寫最新狀態。
+ * 2. 若 IDB 為空（loadedState = null），保留並持久化目前初始小街。
+ * 3. 若同步快速鏡像（localStorage）存在（hadFastSync = true）且其 updatedAt 較新，保留較新鏡像並同步回 IDB。
+ * 4. 其餘情況安全採用 IDB 權威資料。
+ */
+export function resolveHydrationState(params: {
+  currentState: StreetState;
+  loadedState: StreetState | null;
+  isDirty: boolean;
+  hadFastSync: boolean;
+}): HydrationDecision {
+  const { currentState, loadedState, isDirty, hadFastSync } = params;
+  if (!loadedState) {
+    return {
+      nextState: currentState,
+      shouldAdoptLoaded: false,
+      shouldPersistCurrent: true,
+    };
+  }
+  if (isDirty) {
+    return {
+      nextState: currentState,
+      shouldAdoptLoaded: false,
+      shouldPersistCurrent: true,
+    };
+  }
+  if (hadFastSync && currentState.updatedAt > loadedState.updatedAt) {
+    return {
+      nextState: currentState,
+      shouldAdoptLoaded: false,
+      shouldPersistCurrent: true,
+    };
+  }
+  return {
+    nextState: loadedState,
+    shouldAdoptLoaded: true,
+    shouldPersistCurrent: false,
+  };
+}
 
 interface BootstrapResult {
   mode: AppMode;
@@ -67,6 +114,7 @@ interface BootstrapResult {
   state: StreetState;
   adapter: StorageAdapter;
   hydrated: boolean;
+  hadFastSync: boolean;
   shareFallbackTriggered: boolean;
   initialSceneHint: { timeOfDay: number; isRaining: boolean } | null;
 }
@@ -84,6 +132,7 @@ function bootstrapFromLocation(): BootstrapResult {
         state: decoded.state,
         adapter: new MemoryStorageAdapter(decoded.state),
         hydrated: true,
+        hadFastSync: false,
         shareFallbackTriggered: true,
         initialSceneHint: { timeOfDay: decoded.timeOfDay, isRaining: decoded.isRaining },
       };
@@ -94,6 +143,7 @@ function bootstrapFromLocation(): BootstrapResult {
       state: decoded.state,
       adapter: new MemoryStorageAdapter(decoded.state),
       hydrated: true,
+      hadFastSync: false,
       shareFallbackTriggered: false,
       initialSceneHint: { timeOfDay: decoded.timeOfDay, isRaining: decoded.isRaining },
     };
@@ -107,6 +157,7 @@ function bootstrapFromLocation(): BootstrapResult {
       state: demoState,
       adapter: new MemoryStorageAdapter(demoState),
       hydrated: true,
+      hadFastSync: false,
       shareFallbackTriggered: false,
       initialSceneHint: { timeOfDay: 21.25, isRaining: false },
     };
@@ -121,6 +172,7 @@ function bootstrapFromLocation(): BootstrapResult {
     state: initialState,
     adapter: new IndexedDBStorageAdapter(),
     hydrated: fastState !== null,
+    hadFastSync: fastState !== null,
     shareFallbackTriggered: false,
     initialSceneHint: null,
   };
@@ -156,7 +208,14 @@ export function useStreetStore(): StreetStoreApi {
   const stateRef = useRef<StreetState>(initial.state);
   stateRef.current = state;
 
-  const echoContextRef = useRef<{ isRaining: boolean; timeOfDay: number; justLeveledUp?: boolean }>({
+  /** Act On #1：追蹤本機是否已有變更，避免背景 IndexedDB load() 覆寫用戶 DOM-first 視窗期操作 */
+  const dirtyRef = useRef<boolean>(false);
+  const hadFastSyncRef = useRef<boolean>(initial.hadFastSync);
+  /** 若 startOwnStreet() 已主動完成 IDB 載入，標記避免 mode 切換 effect 重複載入競態 */
+  const skipNextAppLoadRef = useRef<boolean>(false);
+
+  /** 僅保存持續性環境狀態（絕不保存一次性 justLeveledUp，避免跨午夜或切換語系在晴朗白天誤觸回音） */
+  const echoContextRef = useRef<{ isRaining: boolean; timeOfDay: number }>({
     isRaining: initial.initialSceneHint?.isRaining ?? false,
     timeOfDay:
       initial.initialSceneHint?.timeOfDay ?? new Date().getHours() + new Date().getMinutes() / 60,
@@ -183,6 +242,9 @@ export function useStreetStore(): StreetStoreApi {
 
   const commitState = useCallback(
     (next: StreetState) => {
+      if (modeRef.current === 'app') {
+        dirtyRef.current = true;
+      }
       stateRef.current = next;
       setState(next);
       persistState(next);
@@ -209,21 +271,33 @@ export function useStreetStore(): StreetStoreApi {
     }
   }, []);
 
-  // 主應用模式於掛載後非同步讀取 IndexedDB 權威資料
+  // 主應用模式於掛載後非同步讀取 IndexedDB 權威資料（嚴格防 Hydration 覆寫競態）
   useEffect(() => {
     if (mode !== 'app') return;
+    if (skipNextAppLoadRef.current) {
+      skipNextAppLoadRef.current = false;
+      return;
+    }
     let cancelled = false;
 
     void adapterRef.current
       .load()
       .then((loaded) => {
         if (cancelled) return;
-        if (loaded) {
-          stateRef.current = loaded;
-          setState(loaded);
-          setActiveEcho(findMemoryEcho(loaded, echoContextRef.current, new Date(), localeRef.current));
-        } else {
-          void adapterRef.current.save(stateRef.current);
+        const decision = resolveHydrationState({
+          currentState: stateRef.current,
+          loadedState: loaded,
+          isDirty: dirtyRef.current,
+          hadFastSync: hadFastSyncRef.current,
+        });
+        if (decision.shouldAdoptLoaded) {
+          stateRef.current = decision.nextState;
+          setState(decision.nextState);
+          setActiveEcho(
+            findMemoryEcho(decision.nextState, echoContextRef.current, new Date(), localeRef.current)
+          );
+        } else if (decision.shouldPersistCurrent) {
+          void adapterRef.current.save(decision.nextState);
         }
         setHydrated(true);
       })
@@ -246,6 +320,7 @@ export function useStreetStore(): StreetStoreApi {
       if (detected.mode === 'visit' && detected.shareHash) {
         const decoded = decodeStreetShareHash(detected.shareHash, localeRef.current);
         adapterRef.current = new MemoryStorageAdapter(decoded.state);
+        dirtyRef.current = false;
         stateRef.current = decoded.state;
         setState(decoded.state);
         const nextMode: AppMode = decoded.fallbackToDemo ? 'demo' : 'visit';
@@ -264,7 +339,51 @@ export function useStreetStore(): StreetStoreApi {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
-  const todayStr = formatLocalDate();
+  /** Act On #2：跨午夜自動刷新 todayStr，同步更新 todayProgress / engineSnapshot / activeEcho */
+  const [todayStr, setTodayStr] = useState<string>(() => formatLocalDate());
+  const todayStrRef = useRef<string>(todayStr);
+  todayStrRef.current = todayStr;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let midnightTimer: number | null = null;
+
+    const refreshTodayIfChanged = () => {
+      const nextDate = formatLocalDate();
+      if (nextDate !== todayStrRef.current) {
+        todayStrRef.current = nextDate;
+        setTodayStr(nextDate);
+        setActiveEcho(
+          findMemoryEcho(stateRef.current, echoContextRef.current, new Date(), localeRef.current)
+        );
+      }
+    };
+
+    const scheduleMidnightCheck = () => {
+      midnightTimer = window.setTimeout(() => {
+        refreshTodayIfChanged();
+        scheduleMidnightCheck();
+      }, msUntilNextLocalMidnight());
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        refreshTodayIfChanged();
+      }
+    };
+
+    scheduleMidnightCheck();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', refreshTodayIfChanged);
+
+    return () => {
+      if (midnightTimer !== null) {
+        window.clearTimeout(midnightTimer);
+      }
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', refreshTodayIfChanged);
+    };
+  }, []);
 
   const activeShops = useMemo(
     () => state.shops.filter((s) => s.deletedAt === null).sort((a, b) => a.slotIndex - b.slotIndex),
@@ -275,8 +394,6 @@ export function useStreetStore(): StreetStoreApi {
     () => state.memos.filter((m) => m.deletedAt === null).sort((a, b) => b.createdAt - a.createdAt),
     [state.memos]
   );
-
-  const slots = useMemo(() => buildSlotConfigs(activeShops, entitlement), [activeShops, entitlement]);
 
   const todayProgress = useMemo(
     () => computeTodayProgress(activeShops, state.checkins, todayStr),
@@ -291,13 +408,13 @@ export function useStreetStore(): StreetStoreApi {
   );
 
   const getShopDailyStatus = useCallback(
-    (shop: HabitShop) => getShopDailyStatusRule(shop, stateRef.current.checkins, formatLocalDate()),
-    []
+    (shop: HabitShop) => getShopDailyStatusRule(shop, stateRef.current.checkins, todayStr),
+    [todayStr]
   );
 
   const getShopWeeklyCount = useCallback(
-    (shopId: string) => getWeeklyCheckinCount(shopId, stateRef.current.checkins, formatLocalDate()),
-    []
+    (shopId: string) => getWeeklyCheckinCount(shopId, stateRef.current.checkins, todayStr),
+    [todayStr]
   );
 
   const getShopLevelProgress = useCallback(
@@ -317,24 +434,6 @@ export function useStreetStore(): StreetStoreApi {
       const prev = stateRef.current;
       if (clean === prev.streetName) return;
       commitState({ ...prev, streetName: clean, updatedAt: Date.now() });
-    },
-    [commitState]
-  );
-
-  const setWeatherOverride = useCallback(
-    (override: WeatherOverride) => {
-      const prev = stateRef.current;
-      if (override === prev.weatherOverride) return;
-      commitState({ ...prev, weatherOverride: override, updatedAt: Date.now() });
-    },
-    [commitState]
-  );
-
-  const setThemeId = useCallback(
-    (themeId: ThemeId) => {
-      const prev = stateRef.current;
-      if (themeId === prev.themeId) return;
-      commitState({ ...prev, themeId, updatedAt: Date.now() });
     },
     [commitState]
   );
@@ -622,7 +721,11 @@ export function useStreetStore(): StreetStoreApi {
 
   const evaluateMemoryEcho = useCallback(
     (context: { isRaining: boolean; timeOfDay: number; justLeveledUp?: boolean }): MemoryEcho | null => {
-      echoContextRef.current = context;
+      // 嚴格只持久化持續性環境欄位，絕不將一次性 justLeveledUp 鎖入 ref
+      echoContextRef.current = {
+        isRaining: context.isRaining,
+        timeOfDay: context.timeOfDay,
+      };
       const found = findMemoryEcho(stateRef.current, context, new Date(), localeRef.current);
       setActiveEcho(found);
       return found;
@@ -674,7 +777,7 @@ export function useStreetStore(): StreetStoreApi {
 
   const importBackupJson = useCallback(
     (jsonText: string): { ok: boolean; error?: string } => {
-      const result = importStreetBackupJson(jsonText);
+      const result = importStreetBackupJson(jsonText, localeRef.current);
       if (!result.ok) {
         return { ok: false, error: result.error };
       }
@@ -689,6 +792,9 @@ export function useStreetStore(): StreetStoreApi {
     async (options?: { cloneCurrentShops?: boolean }): Promise<void> => {
       const realAdapter = new IndexedDBStorageAdapter();
       adapterRef.current = realAdapter;
+      dirtyRef.current = false;
+      hadFastSyncRef.current = true;
+      skipNextAppLoadRef.current = true;
 
       if (typeof window !== 'undefined' && window.history?.replaceState) {
         window.history.replaceState(null, '', window.location.pathname);
@@ -742,6 +848,8 @@ export function useStreetStore(): StreetStoreApi {
   const enterDemoPreview = useCallback(() => {
     const demoState = createDemoStreetState(new Date(), localeRef.current);
     adapterRef.current = new MemoryStorageAdapter(demoState);
+    dirtyRef.current = false;
+    skipNextAppLoadRef.current = false;
     stateRef.current = demoState;
     setState(demoState);
     modeRef.current = 'demo';
@@ -768,19 +876,15 @@ export function useStreetStore(): StreetStoreApi {
     state,
     activeShops,
     activeMemos,
-    slots,
     engineSnapshot,
     todayProgress,
     persona,
-    entitlement,
     activeEcho,
     getShopDailyStatus,
     getShopWeeklyCount,
     getShopLevelProgress,
     filterMemos,
     setStreetName,
-    setWeatherOverride,
-    setThemeId,
     createShop,
     updateShop,
     deleteShop,

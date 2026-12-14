@@ -37,13 +37,10 @@ export type EntitlementFeature =
   | 'compare_polaroid'
   | 'second_street';
 
-export interface ScheduleRule {
-  type: ScheduleType;
-  /** weekly_n 時使用（每週 1..7 次） */
-  target?: number;
-  /** weekdays 時使用（0 = 週日 .. 6 = 週六） */
-  days?: number[];
-}
+export type ScheduleRule =
+  | { type: 'daily' }
+  | { type: 'weekly_n'; target: number }
+  | { type: 'weekdays'; days: number[] };
 
 export interface HabitShop {
   id: string;
@@ -262,12 +259,16 @@ export interface BackupPayload {
   state: StreetState;
 }
 
+export type CompactShareArchetypeCode = 'c' | 'd' | 'b' | 'p';
+
+export type CompactSharePaletteCode = '0' | '1' | '2' | '3' | '4' | '5';
+
 export interface CompactShareShop {
   /** c=coffee, d=diner, b=bookstore, p=botanical */
-  a: 'c' | 'd' | 'b' | 'p';
+  a: CompactShareArchetypeCode;
   l: ShopLevel;
   n: string;
-  p?: string;
+  p?: CompactSharePaletteCode;
   i?: number;
   o?: 0 | 1;
 }
@@ -351,8 +352,6 @@ export interface StreetStoreApi {
   activeShops: HabitShop[];
   /** 僅含未軟刪除之活躍便條（依 createdAt 新到舊排序） */
   activeMemos: MemoNote[];
-  /** 單街 6 槽位完整配置 */
-  slots: SlotConfig[];
   /** 給 3D 引擎 syncStreet() 直接餵入的衍生快照 */
   engineSnapshot: EngineStreetSnapshot;
   /** 今日排程總數與已點燈數（供頂部 HUD 如 2/3） */
@@ -363,8 +362,6 @@ export interface StreetStoreApi {
   };
   /** 巷口人格（供營業收據紅印章） */
   persona: PersonaResult;
-  /** 統一權限層（Phase 1 全放行） */
-  entitlement: EntitlementState;
   /** 目前可顯示於橘貓／郵筒的雨夜舊便條回音（無條件符合則 null） */
   activeEcho: MemoryEcho | null;
   /** 判斷特定店鋪今日狀態 */
@@ -384,8 +381,6 @@ export interface StreetStoreApi {
 
   // ── 街道與店鋪操作 ──
   setStreetName: (name: string) => void;
-  setWeatherOverride: (override: WeatherOverride) => void;
-  setThemeId: (themeId: ThemeId) => void;
   createShop: (input: CreateShopInput) => HabitShop | null;
   updateShop: (shopId: string, patch: UpdateShopInput) => HabitShop | null;
   deleteShop: (shopId: string) => boolean;

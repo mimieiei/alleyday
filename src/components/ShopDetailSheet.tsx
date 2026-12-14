@@ -26,6 +26,12 @@ import {
 
 const ARCHETYPE_LIST: ArchetypeId[] = ['coffee', 'diner', 'bookstore', 'botanical'];
 const PALETTE_LIST: PaletteVariantId[] = ['classic', 'cream', 'brick', 'sage', 'amber', 'slate'];
+const NEXT_SHOP_LEVEL: Record<ShopLevel, ShopLevel | null> = {
+  1: 2,
+  2: 3,
+  3: 4,
+  4: null,
+};
 
 export interface ShopDetailSheetProps {
   locale: Locale;
@@ -83,8 +89,12 @@ export function ShopDetailSheet({
     shop?.paletteVariant ?? 'classic'
   );
   const [scheduleType, setScheduleType] = useState<ScheduleType>(shop?.schedule.type ?? 'daily');
-  const [weeklyTarget, setWeeklyTarget] = useState<number>(shop?.schedule.target ?? 3);
-  const [weekdays, setWeekdays] = useState<number[]>(shop?.schedule.days ?? [1, 2, 3, 4, 5]);
+  const [weeklyTarget, setWeeklyTarget] = useState<number>(
+    shop?.schedule.type === 'weekly_n' ? shop.schedule.target : 3
+  );
+  const [weekdays, setWeekdays] = useState<number[]>(
+    shop?.schedule.type === 'weekdays' ? shop.schedule.days : [1, 2, 3, 4, 5]
+  );
   const [memoDraft, setMemoDraft] = useState('');
 
   const activeArchetype = shop?.archetype ?? archetype;
@@ -154,8 +164,7 @@ export function ShopDetailSheet({
     setMemoDraft('');
   };
 
-  const nextLevel =
-    levelProgress && levelProgress.level < 4 ? ((levelProgress.level + 1) as ShopLevel) : null;
+  const nextLevel = levelProgress ? NEXT_SHOP_LEVEL[levelProgress.level] : null;
 
   return (
     <div
@@ -384,7 +393,7 @@ export function ShopDetailSheet({
                   {shop.schedule.type === 'weekly_n'
                     ? ` · ${t(locale, 'shop.weeklyProgress', {
                         done: weeklyCount,
-                        target: shop.schedule.target ?? 3,
+                        target: shop.schedule.target,
                       })}`
                     : ''}
                 </div>

@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   formatLocalizedDateLabel,
-  formatLocalizedUsualTime,
   formatLocalizedWeatherLabel,
   getDefaultShopFallbackName,
   t,
   type Locale,
 } from '../domain/i18n';
+import { formatUsualTimeLabel } from '../domain/persona';
 import {
   downloadPngDataUrl,
   renderPostcardPng,
@@ -40,20 +40,6 @@ export interface ShareModalProps {
 }
 
 type ShareTab = 'postcard' | 'receipt';
-
-function computeAverageCheckinHour(checkins: CheckinRecord[]): number | null {
-  if (checkins.length === 0) return null;
-  let sinSum = 0;
-  let cosSum = 0;
-  for (const c of checkins) {
-    const rad = (c.hourOfDay / 24) * Math.PI * 2;
-    sinSum += Math.sin(rad);
-    cosSum += Math.cos(rad);
-  }
-  const angle = Math.atan2(sinSum / checkins.length, cosSum / checkins.length);
-  const norm = ((angle / (Math.PI * 2)) * 24 + 24) % 24;
-  return norm;
-}
 
 function getFileDateStamp(): string {
   const d = new Date();
@@ -99,13 +85,12 @@ export function ShareModal({
     const sorted = [...shops].sort((a, b) => b.totalLights - a.totalLights);
     const topShop = sorted[0] ?? null;
     const topMeta = topShop ? ARCHETYPE_CATALOG[topShop.archetype] : null;
-    const avgHour = computeAverageCheckinHour(checkins);
     return {
       activeDaysCount: Math.max(distinctDates.size, totalStreetLights > 0 ? 1 : 0),
       topShopName: topShop ? topShop.name : getDefaultShopFallbackName(locale),
       topShopEmoji: topMeta ? topMeta.emoji : '🏮',
       topShopLights: topShop ? topShop.totalLights : 0,
-      usualTimeLabel: formatLocalizedUsualTime(avgHour, locale),
+      usualTimeLabel: formatUsualTimeLabel(checkins, locale),
     };
   }, [checkins, shops, totalStreetLights, locale]);
 

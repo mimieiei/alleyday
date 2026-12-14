@@ -198,12 +198,13 @@ export function buildVacantLot(slotIndex: number, ctx: MeshHelperContext): Vacan
   const canvas = document.createElement('canvas');
   canvas.width = 160;
   canvas.height = 96;
-  const c2d = canvas.getContext('2d')!;
+  const c2d = canvas.getContext('2d');
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
 
   const redrawSign = (locale: EngineLocale) => {
-    const copy = VACANT_SIGN_COPY[locale] ?? VACANT_SIGN_COPY['zh-TW'];
+    if (!c2d) return;
+    const copy = VACANT_SIGN_COPY[locale];
     c2d.clearRect(0, 0, 160, 96);
     c2d.fillStyle = '#F3E7D3';
     c2d.fillRect(0, 0, 160, 96);
@@ -509,20 +510,21 @@ export function buildStreetStringLights(ctx: MeshHelperContext): StreetStringLig
     group.add(wireLine);
 
     if (bulbPositions.length > 0) {
-      bulbsInst = new THREE.InstancedMesh(bulbGeo, bulbMat, bulbPositions.length);
+      const inst = new THREE.InstancedMesh(bulbGeo, bulbMat, bulbPositions.length);
       const dummy = new THREE.Object3D();
       const palette = [new THREE.Color('#FFE082'), new THREE.Color('#FFC66B'), new THREE.Color('#FFF2C6')];
       bulbPositions.forEach((p, idx) => {
         dummy.position.copy(p);
         dummy.scale.setScalar(idx % 2 === 0 ? 1.05 : 0.88);
         dummy.updateMatrix();
-        bulbsInst!.setMatrixAt(idx, dummy.matrix);
-        bulbsInst!.setColorAt(idx, palette[idx % palette.length]);
+        inst.setMatrixAt(idx, dummy.matrix);
+        inst.setColorAt(idx, palette[idx % palette.length]);
       });
-      bulbsInst.instanceMatrix.needsUpdate = true;
-      if (bulbsInst.instanceColor) bulbsInst.instanceColor.needsUpdate = true;
-      bulbsInst.renderOrder = 4;
-      group.add(bulbsInst);
+      inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      inst.renderOrder = 4;
+      bulbsInst = inst;
+      group.add(inst);
     }
   };
 

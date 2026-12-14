@@ -433,14 +433,13 @@ function createCelebrationRig(roofY: number): CelebrationRig {
 // ==================== 16 組建築核心組裝器 ====================
 
 export function assemblePhase1Shop(
-  slotState: EngineSlotState,
+  slotIndex: number,
+  shopData: NonNullable<EngineSlotState['shop']>,
   ctx: MeshHelperContext,
   animTimeUniform: { value: number }
 ): AssembledShopHandle {
-  const shopData = slotState.shop!;
   const { id, archetype, level, name, paletteVariant, isOpen: initOpen, hasTodayMemo, dailyStatus, totalLights } =
     shopData;
-  const slotIndex = slotState.slotIndex;
   const slotPos = STREET_SLOT_POSITIONS[slotIndex] ?? [0, 0, -0.85];
   const pal: ArchetypePalette = resolveArchetypePalette(archetype, paletteVariant);
 
