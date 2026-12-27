@@ -253,6 +253,90 @@ const PERSONA_DEFS: Record<string, PersonaDef> = {
       },
     },
   },
+  record_day: {
+    id: 'record_day',
+    accentColor: '#A85844',
+    locales: {
+      'zh-TW': {
+        title: '日光唱盤選曲師',
+        stampLabel: '日光選曲',
+        tagline: '把每個平凡日常放上轉盤，輕輕唱出自己的節奏。',
+      },
+      ja: {
+        title: '陽だまりアナログ選曲家',
+        stampLabel: '昼レコード',
+        tagline: '何気ない毎日をターンテーブルにのせて、自分のリズムを奏でる人。',
+      },
+      en: {
+        title: 'Daylight Vinyl Selector',
+        stampLabel: 'SUN VINYL',
+        tagline: 'Spinning gentle daily grooves that keep your whole alley in tune.',
+      },
+    },
+  },
+  record_night: {
+    id: 'record_night',
+    accentColor: '#8B4A3B',
+    locales: {
+      'zh-TW': {
+        title: '深夜爵士放歌人',
+        stampLabel: '深夜黑膠',
+        tagline: '在琥珀燈光與微弱針聲裡，為一整天收尾成溫柔 B 面。',
+      },
+      ja: {
+        title: '深夜ジャズの黒盤守',
+        stampLabel: '深夜黒盤',
+        tagline: '琥珀色の灯りと針の音で、今日という一日のB面をやさしく締める人。',
+      },
+      en: {
+        title: 'Midnight Jazz Spinner',
+        stampLabel: 'NIGHT WAX',
+        tagline: 'Warm amber lamps and soft vinyl crackles turn late nights into calm.',
+      },
+    },
+  },
+  florist_day: {
+    id: 'florist_day',
+    accentColor: '#B56B70',
+    locales: {
+      'zh-TW': {
+        title: '晨露花香手作師',
+        stampLabel: '花香手作',
+        tagline: '用一點顏色與香氣款待日常，小街角落也跟著綻放起來。',
+      },
+      ja: {
+        title: '朝露と花香のアトリエ主',
+        stampLabel: '花香店主',
+        tagline: 'ちいさな彩りと香りで毎日を束ね、路地裏まで花開かせる人。',
+      },
+      en: {
+        title: 'Morning Petal Crafter',
+        stampLabel: 'PETAL CRAFT',
+        tagline: 'Tying tiny moments with soft blooms so every corner feels cared for.',
+      },
+    },
+  },
+  florist_night: {
+    id: 'florist_night',
+    accentColor: '#9C5A64',
+    locales: {
+      'zh-TW': {
+        title: '暖光花房守夜人',
+        stampLabel: '暖光花房',
+        tagline: '夜裡透出微暖玻璃花房光暈，把心事安安穩穩收進花束裡。',
+      },
+      ja: {
+        title: '灯り温室の夜花守',
+        stampLabel: '夜の花房',
+        tagline: '夜のガラス温室にやわらかな灯りを点け、今日の気持ちを花束にする人。',
+      },
+      en: {
+        title: 'Lantern Conservatory Keeper',
+        stampLabel: 'NIGHT BLOOM',
+        tagline: 'Behind warm conservatory glass, you wrap quiet evenings in gentle fragrance.',
+      },
+    },
+  },
   balanced_keeper: {
     id: 'balanced_keeper',
     accentColor: '#B84735',
@@ -326,6 +410,8 @@ export function findDominantArchetype(
     diner: 0,
     bookstore: 0,
     botanical: 0,
+    record: 0,
+    florist: 0,
   };
 
   for (const s of activeShops) {
@@ -339,7 +425,14 @@ export function findDominantArchetype(
     }
   }
 
-  const archetypeIds: readonly ArchetypeId[] = ['coffee', 'diner', 'bookstore', 'botanical'];
+  const archetypeIds: readonly ArchetypeId[] = [
+    'coffee',
+    'diner',
+    'bookstore',
+    'botanical',
+    'record',
+    'florist',
+  ];
   const entries: Array<[ArchetypeId, number]> = archetypeIds
     .map((id): [ArchetypeId, number] => [id, weights[id]])
     .sort((a, b) => b[1] - a[1]);
@@ -381,6 +474,12 @@ export function computeStreetPersona(state: StreetState, locale: Locale = 'zh-TW
     if (timePeriod === 'morning') def = PERSONA_DEFS.botanical_morning;
     else if (timePeriod === 'late_night') def = PERSONA_DEFS.botanical_night;
     else def = PERSONA_DEFS.botanical_day;
+  } else if (dominantArchetype === 'record') {
+    if (timePeriod === 'morning' || timePeriod === 'afternoon') def = PERSONA_DEFS.record_day;
+    else def = PERSONA_DEFS.record_night;
+  } else if (dominantArchetype === 'florist') {
+    if (timePeriod === 'morning' || timePeriod === 'afternoon') def = PERSONA_DEFS.florist_day;
+    else def = PERSONA_DEFS.florist_night;
   } else {
     def = PERSONA_DEFS.balanced_keeper;
   }

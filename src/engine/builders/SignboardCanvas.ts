@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { ArchetypeId } from '../types';
+import type { EngineArchetypeId } from '../types';
 
 // 優先涵蓋日文圓潤黑體與繁體中文系統字型（零 WebFont 體積，日/中/英皆清晰精緻）
 const FONT_STACK =
@@ -78,7 +78,7 @@ export function parseSignboardTokens(rawText: string, maxSlots = 6): ParsedSignb
 
 function drawArchetypeIcon(
   ctx: CanvasRenderingContext2D,
-  archetype: ArchetypeId,
+  archetype: EngineArchetypeId,
   cx: number,
   cy: number,
   scale = 1.0
@@ -166,6 +166,71 @@ function drawArchetypeIcon(
 
     ctx.fillStyle = '#D95B43';
     ctx.fillRect(6, -12, 5, 16);
+  } else if (archetype === 'record') {
+    // 復古黑膠唱片圖示
+    ctx.fillStyle = '#2E2925';
+    ctx.strokeStyle = '#2E2925';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(0, 1, 19, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 244, 220, 0.28)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 1, 13.5, -0.4, Math.PI * 0.75);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 1, 10.5, Math.PI * 0.85, Math.PI * 1.85);
+    ctx.stroke();
+
+    ctx.fillStyle = '#E69F4E';
+    ctx.beginPath();
+    ctx.arc(0, 1, 6.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFF5D6';
+    ctx.beginPath();
+    ctx.arc(0, 1, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (archetype === 'florist') {
+    // 五瓣粉嫩小花束圖示
+    ctx.strokeStyle = '#6D8B74';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, 2);
+    ctx.lineTo(0, 20);
+    ctx.stroke();
+
+    ctx.fillStyle = '#7A9A7E';
+    ctx.strokeStyle = '#2E2925';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.ellipse(-9, 13, 7, 3.6, -0.45, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(9, 13, 7, 3.6, 0.45, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#F0A8A0';
+    ctx.strokeStyle = '#2E2925';
+    ctx.lineWidth = 2.4;
+    for (let p = 0; p < 5; p++) {
+      const a = (p * Math.PI * 2) / 5 - Math.PI / 2;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * 9.5, -4 + Math.sin(a) * 9.5, 6.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = '#FFE07D';
+    ctx.beginPath();
+    ctx.arc(0, -4, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
   } else {
     ctx.fillStyle = '#7A9A7E';
     ctx.strokeStyle = '#2E2925';
@@ -203,7 +268,7 @@ function drawArchetypeIcon(
  * 128×128 方形招牌小木牌（支援繁中／日文／英文動態縮放不裁切）
  */
 export function createSquareSignTexture(
-  archetype: ArchetypeId,
+  archetype: EngineArchetypeId,
   borderColor: string,
   initialLabel: string
 ): {
@@ -279,7 +344,7 @@ export function createSquareSignTexture(
  * Lv.3 & Lv.4 台日直式發光燈箱（128×256 動態直排中文／日文含長音旋轉／英文詞塊）
  */
 export function createVerticalSignboardTexture(
-  archetype: ArchetypeId,
+  archetype: EngineArchetypeId,
   borderColor: string,
   initialText: string
 ): {

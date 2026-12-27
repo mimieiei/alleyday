@@ -1948,3 +1948,159 @@ button.hud-capsule:active {
     padding: 0 20px 16px;
   }
 }
+
+
+/* ==================== Phase 3: 雙街道切換、季節主題與鄰居串門子 ==================== */
+.street-switcher {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--paper-surface);
+  border: 1.5px solid var(--border-ink);
+  box-shadow: var(--shadow-hard);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.street-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 9px;
+  border: 1.2px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.street-switch-btn:hover {
+  color: var(--ink);
+}
+
+.street-switch-btn.is-active {
+  background: var(--warm-sign);
+  border-color: var(--border-ink);
+  color: #3a2410;
+}
+
+[data-theme='night'] .street-switch-btn.is-active {
+  background: rgba(255, 202, 107, 0.24);
+  border-color: #ffca6b;
+  color: #ffefc4;
+}
+
+.street-switch-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  opacity: 0.78;
+}
+
+.sky-theme-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.sky-theme-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.sky-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.sky-theme-pill {
+  justify-content: flex-start;
+  font-size: 11.5px;
+  padding: 4px 9px;
+}
+
+.neighbor-visit-capsule {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  max-width: min(460px, calc(100vw - 24px));
+  padding: 8px 12px;
+  border-radius: 16px;
+  border: 1.5px solid var(--border-ink);
+  background: linear-gradient(135deg, #fff9ea 0%, #f5efe2 100%);
+  box-shadow: var(--shadow-hard), var(--shadow-card);
+  color: var(--ink);
+  animation: neighborFadeIn 0.24s ease-out;
+}
+
+[data-theme='night'] .neighbor-visit-capsule {
+  background: linear-gradient(135deg, rgba(44, 54, 78, 0.96) 0%, rgba(34, 42, 62, 0.96) 100%);
+  border-color: rgba(255, 202, 107, 0.52);
+  color: #f4efe6;
+}
+
+.neighbor-visit-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.neighbor-visit-badge {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--warm-accent);
+}
+
+.neighbor-visit-msg {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+@keyframes neighborFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.edition-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.edition-toggle-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+@media (max-width: 520px) {
+  .street-switch-btn {
+    min-height: 24px;
+    padding: 2px 7px;
+    font-size: 11px;
+  }
+}

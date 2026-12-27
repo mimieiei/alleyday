@@ -42,10 +42,12 @@ export function buildBulletinBoard(ctx: MeshHelperContext): BulletinBoardHandle 
   batch.addDodecahedron(0.11, { color: '#7A9A7E', objectId: oid, position: [-0.28, 0.20, 0] });
   batch.addDodecahedron(0.10, { color: '#6D8B74', objectId: oid, position: [0.26, 0.19, 0.02] });
 
-  const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial);
+  const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
   group.add(built.group);
 
-  // 最多顯示 5 張清晰可愛之歪斜迷你便利貼（居中下排避開屋簷投影，附細炭棕框與紅圖釘）
+  // 最多顯示 5 張清晰可愛之歪斜迷你便利貼（單一批次 + drawRange 動態控制，25 Draw Calls → 3 Draw Calls）
   const noteColors = ['#FFE066', '#FFD1A9', '#FFF099', '#D9ECC7', '#FFE066'];
   const noteOffsets: Array<[number, number, number]> = [
     [-0.14, 0.87, -0.09],
@@ -54,34 +56,36 @@ export function buildBulletinBoard(ctx: MeshHelperContext): BulletinBoardHandle 
     [0.04, 0.73, -0.06],
     [0.27, 0.72, -0.10],
   ];
-  const noteGeo = new THREE.BoxGeometry(0.185, 0.185, 0.022);
-  const pinGeo = new THREE.SphereGeometry(0.024, 6, 5);
-  const noteMeshes: THREE.Group[] = [];
-  const noteMats: THREE.ShaderMaterial[] = [];
+  const notesBatch = new StaticBatchBuilder();
+  const noteVertexEnds: number[] = [];
+  const noteEdgeEnds: number[] = [];
 
   for (let i = 0; i < noteOffsets.length; i++) {
     const [nx, ny, rotZ] = noteOffsets[i];
-    const notePivot = new THREE.Group();
-    notePivot.position.set(nx, ny, 0.056);
-    notePivot.rotation.set(0, 0, rotZ);
-
-    const part = addStylizedPart(notePivot, noteGeo, ctx, {
+    notesBatch.addBox(0.185, 0.185, 0.022, {
       color: noteColors[i],
       objectId: ctx.nextObjectId(),
-      emissiveColor: noteColors[i],
-      emissiveStrength: 0.18,
+      position: [nx, ny, 0.056],
+      rotation: [0, 0, rotZ],
     });
-    const pin = addStylizedPart(notePivot, pinGeo, ctx, {
+    const pinX = nx - Math.sin(rotZ) * 0.065;
+    const pinY = ny + Math.cos(rotZ) * 0.065;
+    notesBatch.addSphere(0.024, 6, 5, {
       color: '#D95B43',
       objectId: ctx.nextObjectId(),
-      position: [0, 0.065, 0.016],
+      position: [pinX, pinY, 0.072],
       withEdges: false,
     });
-    notePivot.visible = false;
-    group.add(notePivot);
-    noteMeshes.push(notePivot);
-    noteMats.push(part.material, pin.material);
+    noteVertexEnds.push(notesBatch.vertexCount);
+    noteEdgeEnds.push(notesBatch.edgeVertexCount);
   }
+
+  const notesBuilt = notesBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    emissiveColor: '#FFE8A0',
+    emissiveStrength: 0.16,
+  });
+  notesBuilt.group.visible = false;
+  group.add(notesBuilt.group);
 
   const hitGeo = new THREE.BoxGeometry(1.25, 1.45, 0.65);
   const hitMat = new THREE.MeshBasicMaterial({ visible: false });
@@ -94,19 +98,21 @@ export function buildBulletinBoard(ctx: MeshHelperContext): BulletinBoardHandle 
     group,
     hitMesh,
     setNoteCount: (count: number) => {
-      const visibleCount = Math.min(noteMeshes.length, Math.max(0, count));
-      for (let i = 0; i < noteMeshes.length; i++) {
-        noteMeshes[i].visible = i < visibleCount;
+      const visibleCount = Math.min(noteOffsets.length, Math.max(0, count));
+      if (visibleCount === 0) {
+        notesBuilt.group.visible = false;
+        return;
       }
+      notesBuilt.group.visible = true;
+      notesBuilt.mesh?.geometry.setDrawRange(0, noteVertexEnds[visibleCount - 1]);
+      notesBuilt.edges?.geometry.setDrawRange(0, noteEdgeEnds[visibleCount - 1]);
     },
     getWorldPosition: (out: THREE.Vector3) => {
       return out.set(BULLETIN_BOARD_POSITION[0], 1.15, BULLETIN_BOARD_POSITION[2]);
     },
     dispose: () => {
       built.dispose();
-      noteGeo.dispose();
-      pinGeo.dispose();
-      for (const m of noteMats) m.dispose();
+      notesBuilt.dispose();
       hitGeo.dispose();
       hitMat.dispose();
     },
@@ -192,7 +198,9 @@ export function buildVacantLot(slotIndex: number, ctx: MeshHelperContext): Vacan
   batch.addCylinder(0.028, 0.032, 0.62, 6, { color: '#8C6242', objectId: oid, position: [0, 0.32, 0.14] });
   batch.addBox(0.62, 0.36, 0.045, { color: '#F3E7D3', objectId: ctx.nextObjectId(), position: [0, 0.62, 0.15], rotation: [-0.08, 0, 0.03] });
 
-  const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial);
+  const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
   group.add(built.group);
 
   const canvas = document.createElement('canvas');
@@ -285,10 +293,10 @@ export function buildPublicProps(ctx: MeshHelperContext): PublicPropsHandle {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
 
-  // 1. 復古街角路燈群（5 次點燈解鎖）
+  // 1. 復古街角路燈群（5 次點燈解鎖；3 顆發光燈罩合併為單一批次，9 DC → 3 DC）
   const lampsGroup = new THREE.Group();
   const lampBatch = new StaticBatchBuilder();
-  const lampGlassMats: THREE.ShaderMaterial[] = [];
+  const lampGlassBatch = new StaticBatchBuilder();
   for (const pos of PUBLIC_PROP_POSITIONS.lamps) {
     const oid = ctx.nextObjectId();
     const [x, , z] = pos;
@@ -297,20 +305,22 @@ export function buildPublicProps(ctx: MeshHelperContext): PublicPropsHandle {
     lampBatch.addBox(0.048, 0.048, 0.40, { color: '#3B4044', objectId: oid, position: [x, 2.12, z + 0.17] });
     lampBatch.addCone(0.17, 0.095, 6, { color: '#3B4044', objectId: oid, position: [x, 2.06, z + 0.34] });
 
-    const glass = addStylizedPart(lampsGroup, new THREE.CylinderGeometry(0.105, 0.075, 0.17, 6), ctx, {
+    lampGlassBatch.addCylinder(0.105, 0.075, 0.17, 6, {
       color: '#EDE4D3',
       objectId: oid,
       position: [x, 1.93, z + 0.34],
-      emissiveColor: '#FFD678',
-      emissiveStrength: 0,
     });
-    lampGlassMats.push(glass.material);
-    disposables.push(glass.mesh.geometry, glass.material);
   }
-  const lampBuilt = lampBatch.build(ctx.sharedUniforms, ctx.edgeMaterial);
-  lampsGroup.add(lampBuilt.group);
+  const lampBuilt = lampBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
+  const lampGlassBuilt = lampGlassBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    emissiveColor: '#FFD678',
+    emissiveStrength: 0,
+  });
+  lampsGroup.add(lampBuilt.group, lampGlassBuilt.group);
   group.add(lampsGroup);
-  disposables.push(lampBuilt);
+  disposables.push(lampBuilt, lampGlassBuilt);
 
   // 2. 街角木質長椅（15 次點燈解鎖）
   const benchGroup = new THREE.Group();
@@ -329,7 +339,9 @@ export function buildPublicProps(ctx: MeshHelperContext): PublicPropsHandle {
   // 旁側迷你小花盆
   benchBatch.addCylinder(0.08, 0.06, 0.12, 7, { color: '#C47B5A', objectId: oidBench, position: [0.72, 0.06, 0] });
   benchBatch.addDodecahedron(0.10, { color: '#7A9A7E', objectId: oidBench, position: [0.72, 0.17, 0] });
-  const benchBuilt = benchBatch.build(ctx.sharedUniforms, ctx.edgeMaterial);
+  const benchBuilt = benchBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
   benchGroup.add(benchBuilt.group);
   group.add(benchGroup);
   disposables.push(benchBuilt);
@@ -337,8 +349,9 @@ export function buildPublicProps(ctx: MeshHelperContext): PublicPropsHandle {
   // 3. 騎樓打盹幾何小胖橘貓（35 次點燈解鎖）
   const cat = buildOrangeCat(ctx, true);
   group.add(cat.group);
+  disposables.push(cat);
 
-  // 4. 台式復古暖光自動販賣機（70 次點燈解鎖）
+  // 4. 台式復古暖光自動販賣機（70 次點燈解鎖；機身與兩排汽水罐合併為單一靜態批次）
   const vendingGroup = new THREE.Group();
   vendingGroup.position.set(...PUBLIC_PROP_POSITIONS.vending);
   const vendBatch = new StaticBatchBuilder();
@@ -351,11 +364,25 @@ export function buildPublicProps(ctx: MeshHelperContext): PublicPropsHandle {
   vendBatch.addBox(0.46, 0.18, 0.04, { color: '#3B3F45', objectId: oidVend, position: [-0.04, 0.20, 0.24] });
   // 投幣區按鈕條
   vendBatch.addBox(0.11, 0.22, 0.03, { color: '#6E747B', objectId: oidVend, position: [0.24, 0.55, 0.24] });
-  const vendBuilt = vendBatch.build(ctx.sharedUniforms, ctx.edgeMaterial);
+  // 兩排彩色迷你汽水罐（直接併入主批次，零額外 Draw Call）
+  const canColors = ['#D95B43', '#6D8B74', '#E8A854', '#5B7C99', '#D95B43'];
+  for (let row = 0; row < 2; row++) {
+    for (let c = 0; c < 5; c++) {
+      vendBatch.addCylinder(0.032, 0.032, 0.10, 6, {
+        color: canColors[(c + row * 2) % canColors.length],
+        objectId: oidVend,
+        position: [-0.18 + c * 0.09, 0.78 + row * 0.21, 0.26],
+        withEdges: false,
+      });
+    }
+  }
+  const vendBuilt = vendBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
   vendingGroup.add(vendBuilt.group);
   disposables.push(vendBuilt);
 
-  // 發光飲料櫥窗（暖白微亮＋兩排彩色迷你汽水罐）
+  // 發光飲料櫥窗（暖白微亮）
   const vendGlass = addStylizedPart(vendingGroup, new THREE.BoxGeometry(0.56, 0.52, 0.03), ctx, {
     color: '#FFF4DC',
     objectId: oidVend,
@@ -364,22 +391,6 @@ export function buildPublicProps(ctx: MeshHelperContext): PublicPropsHandle {
     emissiveStrength: 0.5,
   });
   disposables.push(vendGlass.mesh.geometry, vendGlass.material);
-
-  const canBatch = new StaticBatchBuilder();
-  const canColors = ['#D95B43', '#6D8B74', '#E8A854', '#5B7C99', '#D95B43'];
-  for (let row = 0; row < 2; row++) {
-    for (let c = 0; c < 5; c++) {
-      canBatch.addCylinder(0.032, 0.032, 0.10, 6, {
-        color: canColors[(c + row * 2) % canColors.length],
-        objectId: oidVend,
-        position: [-0.18 + c * 0.09, 0.78 + row * 0.21, 0.26],
-        withEdges: false,
-      });
-    }
-  }
-  const canBuilt = canBatch.build(ctx.sharedUniforms, ctx.edgeMaterial);
-  vendingGroup.add(canBuilt.group);
-  disposables.push(canBuilt);
   group.add(vendingGroup);
 
   let unlocked = new Set<PublicPropId>();
@@ -398,10 +409,8 @@ export function buildPublicProps(ctx: MeshHelperContext): PublicPropsHandle {
       const lampActive = unlocked.has('lamp');
       const vendingActive = unlocked.has('vending');
 
-      if (lampActive) {
-        for (const m of lampGlassMats) {
-          m.uniforms.uEmissiveStrength.value = THREE.MathUtils.clamp(lampGlow, 0, 1);
-        }
+      if (lampActive && lampGlassBuilt.material) {
+        lampGlassBuilt.material.uniforms.uEmissiveStrength.value = THREE.MathUtils.clamp(lampGlow, 0, 1);
       }
       if (vendingActive) {
         vendGlass.material.uniforms.uEmissiveStrength.value = THREE.MathUtils.lerp(0.35, 0.92, nightFactor);
@@ -605,7 +614,9 @@ export function buildStreetVisitors(ctx: MeshHelperContext): StreetVisitorsHandl
       withEdges: false,
     });
 
-    const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial);
+    const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+      sharedMaterial: ctx.batchMaterial,
+    });
     pivot.add(built.group);
     disposables.push(built);
     group.add(pivot);

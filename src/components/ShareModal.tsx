@@ -19,12 +19,15 @@ import {
   type MemoNote,
   type PersonaResult,
   type PostcardAspect,
+  type PostcardEdition,
+  type ThemeId,
 } from '../domain/types';
 import type { SnapshotOptions } from '../engine/types';
 
 export interface ShareModalProps {
   locale: Locale;
   streetName: string;
+  themeId: ThemeId;
   timeOfDay: number;
   isRaining: boolean;
   shops: HabitShop[];
@@ -49,6 +52,7 @@ function getFileDateStamp(): string {
 export function ShareModal({
   locale,
   streetName,
+  themeId,
   timeOfDay,
   isRaining,
   shops,
@@ -64,6 +68,9 @@ export function ShareModal({
 }: ShareModalProps) {
   const [tab, setTab] = useState<ShareTab>('postcard');
   const [aspect, setAspect] = useState<PostcardAspect>('9:16');
+  const [edition, setEdition] = useState<PostcardEdition>(() =>
+    themeId === 'taipei-daily' ? 'classic' : 'seasonal'
+  );
   const [previewHour, setPreviewHour] = useState<number>(timeOfDay);
 
   // 隱私硬規則：精選一句話摘錄預設嚴格關閉（false）
@@ -134,6 +141,8 @@ export function ShareModal({
             isNight,
             showBrandStamp: true,
             locale,
+            edition,
+            themeId,
           });
           if (!cancelled) setPreviewUrl(url);
         } else {
@@ -158,6 +167,8 @@ export function ShareModal({
             quoteShopName: includeQuote ? selectedMemoShopName : null,
             isNight,
             locale,
+            edition,
+            themeId,
           });
           if (!cancelled) setPreviewUrl(url);
         }
@@ -178,6 +189,8 @@ export function ShareModal({
     locale,
     tab,
     aspect,
+    edition,
+    themeId,
     previewHour,
     isRaining,
     streetName,
@@ -195,10 +208,11 @@ export function ShareModal({
   const handleDownload = () => {
     if (!previewUrl) return;
     const stamp = getFileDateStamp();
+    const editionSuffix = edition === 'seasonal' ? `-${themeId}` : '';
     const filename =
       tab === 'postcard'
-        ? `alleyday-postcard-${aspect.replace(':', 'x')}-${stamp}.png`
-        : `alleyday-receipt-${stamp}.png`;
+        ? `alleyday-postcard${editionSuffix}-${aspect.replace(':', 'x')}-${stamp}.png`
+        : `alleyday-receipt${editionSuffix}-${stamp}.png`;
     downloadPngDataUrl(previewUrl, filename);
   };
 
@@ -318,6 +332,28 @@ export function ShareModal({
               </button>
             </div>
           )}
+        </div>
+
+        <div className="edition-toggle-row" role="group" aria-label={t(locale, 'share.editionLabel')}>
+          <span className="edition-toggle-label">✨ {t(locale, 'share.editionLabel')}</span>
+          <div className="row-actions">
+            <button
+              type="button"
+              className={`pill-btn${edition === 'classic' ? ' is-active' : ''}`}
+              aria-pressed={edition === 'classic'}
+              onClick={() => setEdition('classic')}
+            >
+              {t(locale, 'share.editionClassic')}
+            </button>
+            <button
+              type="button"
+              className={`pill-btn${edition === 'seasonal' ? ' is-active' : ''}`}
+              aria-pressed={edition === 'seasonal'}
+              onClick={() => setEdition('seasonal')}
+            >
+              {t(locale, 'share.editionSeasonal')}
+            </button>
+          </div>
         </div>
 
         <div className="share-preview-box">

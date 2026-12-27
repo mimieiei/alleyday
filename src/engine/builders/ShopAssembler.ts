@@ -72,6 +72,57 @@ function evaluateFluorescentFlicker(u: number): number {
   return THREE.MathUtils.lerp(0.85, 1.0, (u - 0.74) / 0.26);
 }
 
+/** Merge multiple positioned/rotated planes sharing one material into a single BufferGeometry. */
+function createMergedPlanesGeometry(
+  width: number,
+  height: number,
+  placements: Array<{ position: [number, number, number]; rotationY?: number }>
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const mat4 = new THREE.Matrix4();
+  const normalMat3 = new THREE.Matrix3();
+  const posVec = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  const scaleVec = new THREE.Vector3(1, 1, 1);
+  const tmpVec = new THREE.Vector3();
+
+  const base = new THREE.PlaneGeometry(width, height);
+  const nonIndexed = base.index ? base.toNonIndexed() : base.clone();
+  base.dispose();
+
+  const posAttr = nonIndexed.getAttribute('position');
+  const normAttr = nonIndexed.getAttribute('normal');
+  const uvAttr = nonIndexed.getAttribute('uv');
+
+  for (const p of placements) {
+    posVec.set(p.position[0], p.position[1], p.position[2]);
+    euler.set(0, p.rotationY ?? 0, 0);
+    quat.setFromEuler(euler);
+    mat4.compose(posVec, quat, scaleVec);
+    normalMat3.getNormalMatrix(mat4);
+
+    for (let i = 0; i < posAttr.count; i++) {
+      tmpVec.fromBufferAttribute(posAttr, i).applyMatrix4(mat4);
+      positions.push(tmpVec.x, tmpVec.y, tmpVec.z);
+
+      tmpVec.fromBufferAttribute(normAttr, i).applyMatrix3(normalMat3).normalize();
+      normals.push(tmpVec.x, tmpVec.y, tmpVec.z);
+
+      uvs.push(uvAttr.getX(i), uvAttr.getY(i));
+    }
+  }
+  nonIndexed.dispose();
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  return merged;
+}
+
 // ==================== 靜態批次元件庫（零額外 Draw Call） ====================
 
 function batchChalkboard(
@@ -462,6 +513,7 @@ export function assemblePhase1Shop(
   let haloMat: THREE.MeshBasicMaterial | null = null;
   let memoBadgeMesh: THREE.Mesh | null = null;
   let windmillBlades: THREE.Group | null = null;
+  let turntableDisc: THREE.Group | null = null;
   let steam: SteamPuffHandle | null = null;
 
   let squareSign: ReturnType<typeof createSquareSignTexture> | null = null;
@@ -469,13 +521,17 @@ export function assemblePhase1Shop(
   let verticalSign: ReturnType<typeof createVerticalSignboardTexture> | null = null;
   let verticalSignMat: THREE.ShaderMaterial | null = null;
 
-  const breezeEdgeMat = createEdgeJitterMaterial({
-    inkColorUniform: ctx.sharedUniforms.uInkColor,
-    breezeEnabledUniform: ctx.sharedUniforms.uBreezeEnabled,
-    breezeTimeUniform: ctx.sharedUniforms.uBreezeTime,
-    breezeAmp: 0.018,
-  });
-  disposables.push(breezeEdgeMat);
+  const breezeEdgeMat =
+    ctx.breezeEdgeMaterial ??
+    createEdgeJitterMaterial({
+      inkColorUniform: ctx.sharedUniforms.uInkColor,
+      breezeEnabledUniform: ctx.sharedUniforms.uBreezeEnabled,
+      breezeTimeUniform: ctx.sharedUniforms.uBreezeTime,
+      breezeAmp: 0.018,
+    });
+  if (!ctx.breezeEdgeMaterial) {
+    disposables.push(breezeEdgeMat);
+  }
 
   const oid1F = ctx.nextObjectId();
   const oid2F = ctx.nextObjectId();
@@ -545,19 +601,23 @@ export function assemblePhase1Shop(
     });
     disposables.push(awningTop.mesh.geometry, awningTop.material);
 
-    // 7 瓣波浪垂邊（支援微風擺動）
+    // 7 瓣波浪垂邊（合併為單一微風批次，21 Draw Calls → 3 Draw Calls）
+    const scallopBatch = new StaticBatchBuilder();
     const scallopW = 1.62 / 7;
     for (let i = 0; i < 7; i++) {
       const sx = -0.81 + scallopW * (i + 0.5);
-      const sc = addStylizedPart(roofGroup, new THREE.BoxGeometry(scallopW - 0.016, 0.14, 0.026), ctx, {
+      scallopBatch.addBox(scallopW - 0.016, 0.14, 0.026, {
         color: i % 2 === 0 ? pal.awningA : pal.awningB,
         objectId: oidRoof,
         position: [sx, -0.155, 0.625],
-        breezeAmp: 0.016,
-        edgeMatOverride: breezeEdgeMat,
       });
-      disposables.push(sc.mesh.geometry, sc.material);
     }
+    const scallopBuilt = scallopBatch.build(ctx.sharedUniforms, breezeEdgeMat, {
+      breezeAmp: 0.016,
+      breezeObjectId: oidRoof,
+    });
+    roofGroup.add(scallopBuilt.group);
+    disposables.push(scallopBuilt);
 
     // 前挑復古圓形暖黃吊燈＋柔光暈球
     batch.addBox(0.03, 0.03, 0.24, { color: '#2E2925', objectId: oidProps, position: [0.02, 1.55, 0.64], withEdges: false });
@@ -636,6 +696,44 @@ export function assemblePhase1Shop(
           });
         }
       }
+    } else if (archetype === 'record') {
+      // 深夜唱片攤車：復古木箱黑膠唱片槽＋迷你唱盤機＋小音箱
+      const sleeveCols = ['#D99148', '#4E677D', '#C45B49', '#E8D5B7', '#6D8B74'];
+      batch.addBox(0.56, 0.20, 0.34, { color: pal.wood, objectId: oidProps, position: [-0.28, 1.09, 0.08] });
+      for (let r = 0; r < 5; r++) {
+        batch.addBox(0.05, 0.24, 0.26, {
+          color: sleeveCols[r % sleeveCols.length],
+          objectId: oidProps,
+          position: [-0.48 + r * 0.10, 1.18, 0.08],
+          rotation: [0, 0, r === 4 ? -0.16 : 0.06],
+        });
+      }
+      // 迷你唱盤底座＋黑膠圓盤＋暖橘圓心＋小音箱
+      batch.addBox(0.38, 0.07, 0.32, { color: '#5A4335', objectId: oidProps, position: [0.30, 1.025, 0.10] });
+      batch.addCylinder(0.13, 0.13, 0.018, 12, { color: '#262322', objectId: oidProps, position: [0.28, 1.07, 0.10] });
+      batch.addCylinder(0.045, 0.045, 0.022, 8, { color: '#E69F4E', objectId: oidProps, position: [0.28, 1.075, 0.10], withEdges: false });
+      batch.addBox(0.20, 0.28, 0.18, { color: '#3F444E', objectId: oidProps, position: [0.54, 1.13, -0.16] });
+      batch.addCylinder(0.06, 0.06, 0.02, 8, {
+        color: '#D99148',
+        objectId: oidProps,
+        position: [0.54, 1.15, -0.065],
+        rotation: [Math.PI / 2, 0, 0],
+        withEdges: false,
+      });
+    } else if (archetype === 'florist') {
+      // 花香手作推車：原木花桶盛滿粉嫩花束＋牛皮紙包花
+      const bloomCols = ['#F2B2AE', '#FFE182', '#D4C4E2', '#FFF6DF', '#E89B96'];
+      for (let i = 0; i < 4; i++) {
+        const bx = -0.45 + i * 0.30;
+        const bz = i % 2 === 0 ? 0.12 : -0.10;
+        batch.addCylinder(0.095, 0.072, 0.18, 8, { color: '#C8B8A2', objectId: oidProps, position: [bx, 1.08, bz] });
+        batch.addDodecahedron(0.105, { color: '#7A9A7E', objectId: oidProps, position: [bx, 1.21, bz] });
+        batch.addSphere(0.048, 6, 5, { color: bloomCols[i], objectId: oidProps, position: [bx - 0.04, 1.29, bz + 0.03], withEdges: false });
+        batch.addSphere(0.044, 6, 5, { color: bloomCols[(i + 2) % bloomCols.length], objectId: oidProps, position: [bx + 0.05, 1.28, bz - 0.02], withEdges: false });
+      }
+      // 檯面手作花束
+      batch.addCone(0.09, 0.24, 6, { color: '#DFC8A6', objectId: oidProps, position: [0.46, 1.06, 0.20], rotation: [0.2, 0.3, -1.25] });
+      batch.addSphere(0.075, 7, 5, { color: '#F0A8A0', objectId: oidProps, position: [0.56, 1.11, 0.22], withEdges: false });
     } else {
       // 單車花草推車：4 盆層次感莫蘭迪植栽＋右側可愛單車前輪手把
       batchPottedPlant(batch, oidProps, -0.38, 0.99, 0.10, 1.05, '#C47B5A');
@@ -704,7 +802,7 @@ export function assemblePhase1Shop(
       nightFactorUniform: ctx.sharedUniforms.uNightFactor,
       inkColorUniform: ctx.sharedUniforms.uInkColor,
       animTimeUniform,
-      mullions: archetype === 'bookstore' ? [3, 2] : [3, 1],
+      mullions: archetype === 'bookstore' || archetype === 'florist' ? [3, 2] : [3, 1],
       initialLit: initOpen ? 1 : 0,
     });
     windowMats.push(mainWinMat);
@@ -739,18 +837,22 @@ export function assemblePhase1Shop(
     bounceGroup.add(doorGlass);
     disposables.push(doorWinMat, doorGlassGeo);
 
-    // 1F 門口三瓣微風暖簾（diner & coffee）
+    // 1F 門口三瓣微風暖簾（diner & coffee；合併為單一微風批次，9 DC → 3 DC）
     if (archetype === 'diner' || archetype === 'coffee') {
+      const norenBatch = new StaticBatchBuilder();
       for (let i = -1; i <= 1; i++) {
-        const nr = addStylizedPart(bounceGroup, new THREE.BoxGeometry(0.16, 0.22, 0.02), ctx, {
+        norenBatch.addBox(0.16, 0.22, 0.02, {
           color: archetype === 'diner' ? '#4E5E73' : pal.awningA,
           objectId: oidProps,
           position: [0.58 + i * 0.185, 0.95, 0.53],
-          breezeAmp: 0.02,
-          edgeMatOverride: breezeEdgeMat,
         });
-        disposables.push(nr.mesh.geometry, nr.material);
       }
+      const norenBuilt = norenBatch.build(ctx.sharedUniforms, breezeEdgeMat, {
+        breezeAmp: 0.02,
+        breezeObjectId: oidProps,
+      });
+      bounceGroup.add(norenBuilt.group);
+      disposables.push(norenBuilt);
     }
 
     // 1F 騎樓各原型專屬特色道具
@@ -775,6 +877,42 @@ export function assemblePhase1Shop(
           position: [-0.68 + b * 0.16, 0.50, 0.72],
         });
       }
+    } else if (archetype === 'record') {
+      // 門口黑膠唱片木箱展架＋復古小音箱
+      batch.addBox(0.82, 0.32, 0.32, { color: pal.wood, objectId: oidProps, position: [-0.36, 0.24, 0.74] });
+      const lpCols = ['#D99148', '#4E677D', '#C45B49', '#F0DEC0'];
+      for (let r = 0; r < 4; r++) {
+        batch.addBox(0.14, 0.20, 0.18, {
+          color: lpCols[r],
+          objectId: oidProps,
+          position: [-0.60 + r * 0.16, 0.48, 0.74],
+        });
+      }
+      batch.addBox(0.24, 0.34, 0.22, { color: '#3E434D', objectId: oidProps, position: [0.86, 0.25, 0.74] });
+      batch.addCylinder(0.07, 0.07, 0.02, 8, {
+        color: '#D99148',
+        objectId: oidProps,
+        position: [0.86, 0.29, 0.855],
+        rotation: [Math.PI / 2, 0, 0],
+        withEdges: false,
+      });
+    } else if (archetype === 'florist') {
+      // 門口雙層原木花架盛滿粉嫩花球＋莫蘭迪綠小澆花壺
+      batch.addBox(0.96, 0.22, 0.32, { color: pal.wood, objectId: oidProps, position: [-0.36, 0.19, 0.74] });
+      const fCols = ['#F2B2AE', '#FFE182', '#D4C4E2', '#FFF6DF'];
+      for (let f = 0; f < 4; f++) {
+        const fx = -0.68 + f * 0.21;
+        batch.addCylinder(0.075, 0.06, 0.12, 7, { color: '#C8B8A2', objectId: oidProps, position: [fx, 0.36, 0.74] });
+        batch.addSphere(0.082, 7, 5, { color: fCols[f], objectId: oidProps, position: [fx, 0.46, 0.74], withEdges: false });
+      }
+      batch.addCylinder(0.08, 0.09, 0.16, 8, { color: '#6D8B74', objectId: oidProps, position: [0.86, 0.16, 0.74] });
+      batch.addCylinder(0.015, 0.024, 0.16, 6, {
+        color: '#6D8B74',
+        objectId: oidProps,
+        position: [0.96, 0.20, 0.74],
+        rotation: [0, 0, -0.75],
+        withEdges: false,
+      });
     } else {
       // 門口立體復古小單車＋紅色打氣筒＋紅陶盆栽
       batchBicycle(batch, oidProps, -0.34, 0.08, 0.78);
@@ -816,7 +954,7 @@ export function assemblePhase1Shop(
     disposables.push(shutterMain.mesh.geometry, shutterMain.material, shutterBar.mesh.geometry, shutterBar.material);
 
     // 1F 出挑斜切鐵皮雨遮（或雙色布棚）
-    if (archetype === 'coffee' || archetype === 'bookstore') {
+    if (archetype === 'coffee' || archetype === 'bookstore' || archetype === 'record' || archetype === 'florist') {
       const aw = addStylizedPart(bounceGroup, new THREE.BoxGeometry(2.34, 0.08, 0.64), ctx, {
         color: pal.awningA,
         stripeColor: pal.awningB,
@@ -839,8 +977,9 @@ export function assemblePhase1Shop(
       }
     }
 
-    // 1F 雨遮下方小燈（diner 掛紅白雙燈籠、其餘原型掛 2 顆暖黃騎樓圓燈泡）
+    // 1F 雨遮下方小燈（diner 掛紅白雙燈籠、其餘原型掛 2 顆暖黃騎樓圓燈泡；合併為單一發光批次）
     const lanternCount = level === 4 && archetype === 'diner' ? 4 : 2;
+    const lanternBatch = new StaticBatchBuilder();
     for (let i = 0; i < lanternCount; i++) {
       const lx =
         lanternCount === 2 ? (i === 0 ? -0.74 : 0.74) : -0.88 + (i * 1.76) / 3;
@@ -851,29 +990,30 @@ export function assemblePhase1Shop(
         withEdges: false,
       });
       if (archetype === 'diner') {
-        const lb = addStylizedPart(bounceGroup, new THREE.SphereGeometry(0.09, 8, 7), ctx, {
+        lanternBatch.addSphere(0.09, 8, 7, {
           color: '#D95B43',
           objectId: oidProps,
           position: [lx, 1.02, 1.12],
           scale: [1, 1.15, 1],
-          emissiveColor: '#FF8648',
-          emissiveStrength: 0,
         });
-        emissiveMats.push({ mat: lb.material, maxStrength: 1.0 });
-        disposables.push(lb.mesh.geometry, lb.material);
       } else {
-        const lb = addStylizedPart(bounceGroup, new THREE.SphereGeometry(0.068, 8, 6), ctx, {
+        lanternBatch.addSphere(0.068, 8, 6, {
           color: '#F5E7CE',
           objectId: oidProps,
           position: [lx, 1.05, 1.12],
-          emissiveColor: '#FFE082',
-          emissiveStrength: 0,
           withEdges: false,
         });
-        emissiveMats.push({ mat: lb.material, maxStrength: 1.0 });
-        disposables.push(lb.mesh.geometry, lb.material);
       }
     }
+    const lanternBuilt = lanternBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+      emissiveColor: archetype === 'diner' ? '#FF8648' : '#FFE082',
+      emissiveStrength: 0,
+    });
+    bounceGroup.add(lanternBuilt.group);
+    if (lanternBuilt.material) {
+      emissiveMats.push({ mat: lanternBuilt.material, maxStrength: 1.0 });
+    }
+    disposables.push(lanternBuilt);
 
     // Lv.2 封頂：單層可愛屋頂女兒牆＋招牌小木牌
     if (level === 2) {
@@ -907,16 +1047,16 @@ export function assemblePhase1Shop(
       batch.addBox(2.20, 0.10, 1.94, { color: '#D9C5A8', objectId: oid2F, position: [0, 2.38, -0.02] });
       batch.addBox(1.98, 0.03, 1.72, { color: '#ACA59B', objectId: oid2F, position: [0, 2.43, -0.02], withEdges: false });
 
-      // 2F 暖光窗（botanical 採玻璃溫室大落地格窗）
+      // 2F 暖光窗（botanical / florist 採玻璃溫室大落地格窗）
       const upWinMat = createWindowInteriorMaterial({
         nightFactorUniform: ctx.sharedUniforms.uNightFactor,
         inkColorUniform: ctx.sharedUniforms.uInkColor,
         animTimeUniform,
-        mullions: archetype === 'botanical' ? [4, 2] : [2, 1],
+        mullions: archetype === 'botanical' || archetype === 'florist' ? [4, 2] : [2, 1],
         initialLit: initOpen ? 0.88 : 0,
       });
       windowMats.push(upWinMat);
-      if (archetype === 'botanical') {
+      if (archetype === 'botanical' || archetype === 'florist') {
         const ghGeo = new THREE.PlaneGeometry(1.48, 0.62);
         const ghMesh = new THREE.Mesh(ghGeo, upWinMat);
         ghMesh.position.set(-0.08, 1.88, 0.926);
@@ -924,13 +1064,13 @@ export function assemblePhase1Shop(
         bounceGroup.add(ghMesh);
         disposables.push(ghGeo);
       } else {
-        const upGeo = new THREE.PlaneGeometry(0.56, 0.50);
-        for (const wx of [-0.52, 0.36]) {
-          const wm = new THREE.Mesh(upGeo, upWinMat);
-          wm.position.set(wx, 1.88, 0.926);
-          wm.userData.objectId = oid2F;
-          bounceGroup.add(wm);
-        }
+        const upGeo = createMergedPlanesGeometry(0.56, 0.50, [
+          { position: [-0.52, 1.88, 0.926] },
+          { position: [0.36, 1.88, 0.926] },
+        ]);
+        const wm = new THREE.Mesh(upGeo, upWinMat);
+        wm.userData.objectId = oid2F;
+        bounceGroup.add(wm);
         disposables.push(upGeo);
       }
       disposables.push(upWinMat);
@@ -949,8 +1089,34 @@ export function assemblePhase1Shop(
       );
       batchPottedPlant(batch, oidProps, -0.74, 1.515, 1.08, 0.92);
       batchPottedPlant(batch, oidProps, 0.22, 1.515, 1.08, 1.0);
-      if (archetype === 'botanical') {
+      if (archetype === 'botanical' || archetype === 'florist') {
         batchPottedPlant(batch, oidProps, -0.26, 1.515, 1.08, 1.1);
+      }
+      if (archetype === 'florist') {
+        // 2F 陽台粉嫩懸垂小花簇
+        for (const [fx, col] of [
+          [-0.68, '#F2B2AE'],
+          [-0.24, '#FFE182'],
+          [0.20, '#D4C4E2'],
+        ] as const) {
+          batch.addSphere(0.065, 6, 5, { color: col, objectId: oidProps, position: [fx, 1.72, 1.16], withEdges: false });
+        }
+      }
+      if (archetype === 'record') {
+        // 2F 牆面經典復古黑膠圓盤裝飾徽章
+        batch.addCylinder(0.22, 0.22, 0.04, 12, {
+          color: '#2B2828',
+          objectId: oid2F,
+          position: [-0.08, 2.22, 0.94],
+          rotation: [Math.PI / 2, 0, 0],
+        });
+        batch.addCylinder(0.075, 0.075, 0.048, 8, {
+          color: '#E69F4E',
+          objectId: oid2F,
+          position: [-0.08, 2.22, 0.945],
+          rotation: [Math.PI / 2, 0, 0],
+          withEdges: false,
+        });
       }
 
       // 2F 外掛白色冷氣室外機（右側偏後）
@@ -983,36 +1149,38 @@ export function assemblePhase1Shop(
         nightFactorUniform: ctx.sharedUniforms.uNightFactor,
         initialGlow: initOpen ? 1 : 0,
       });
-      const faceGeo = new THREE.PlaneGeometry(0.42, 0.88);
-      const frontFace = new THREE.Mesh(faceGeo, verticalSignMat);
-      frontFace.position.set(1.36, 1.68, 0.634);
-      frontFace.userData.objectId = oidSign;
-      bounceGroup.add(frontFace);
-
-      const backFace = new THREE.Mesh(faceGeo, verticalSignMat);
-      backFace.position.set(1.36, 1.68, 0.486);
-      backFace.rotation.y = Math.PI;
-      backFace.userData.objectId = oidSign;
-      bounceGroup.add(backFace);
+      const faceGeo = createMergedPlanesGeometry(0.42, 0.88, [
+        { position: [1.36, 1.68, 0.634] },
+        { position: [1.36, 1.68, 0.486], rotationY: Math.PI },
+      ]);
+      const signFaces = new THREE.Mesh(faceGeo, verticalSignMat);
+      signFaces.userData.objectId = oidSign;
+      bounceGroup.add(signFaces);
       disposables.push(verticalSign, verticalSignMat, faceGeo);
     }
 
     // ---------------- LV.4 街區風格地標（4 原型專屬屋頂巨型地標＋暖串燈！） ----------------
     if (level === 4) {
-      // 屋頂 4 顆發光暖串燈點綴
+      // 屋頂 4 顆發光暖串燈點綴（合併為單一發光批次，8 DC → 2 DC）
+      const roofBulbBatch = new StaticBatchBuilder();
       for (let i = 0; i < 4; i++) {
         const bx = -0.82 + i * 0.55;
-        const b = addStylizedPart(bounceGroup, new THREE.SphereGeometry(0.052, 7, 6), ctx, {
+        roofBulbBatch.addSphere(0.052, 7, 6, {
           color: '#FFF4D2',
           objectId: oidLandmark,
           position: [bx, 2.52, 0.90],
-          emissiveColor: '#FFD678',
-          emissiveStrength: 0,
           withEdges: false,
         });
-        emissiveMats.push({ mat: b.material, maxStrength: 1.0 });
-        disposables.push(b.mesh.geometry, b.material);
       }
+      const roofBulbBuilt = roofBulbBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+        emissiveColor: '#FFD678',
+        emissiveStrength: 0,
+      });
+      bounceGroup.add(roofBulbBuilt.group);
+      if (roofBulbBuilt.material) {
+        emissiveMats.push({ mat: roofBulbBuilt.material, maxStrength: 1.0 });
+      }
+      disposables.push(roofBulbBuilt);
 
       if (archetype === 'coffee') {
         // 2.5F 斜頂閣樓＋屋頂巨大幾何冒煙咖啡杯地標
@@ -1089,6 +1257,72 @@ export function assemblePhase1Shop(
           rotation: [0.22, 0, 0.26],
           withEdges: false,
         });
+      } else if (archetype === 'record') {
+        // 屋頂巨型復古黑膠唱盤機地標（緩轉黑膠盤＋唱臂＋旁側復古雙單體音箱）
+        batch.addBox(1.36, 0.22, 1.08, { color: pal.wood, objectId: oidLandmark, position: [-0.14, 2.55, 0.04] });
+        batch.addBox(1.26, 0.06, 0.98, { color: '#3E434D', objectId: oidLandmark, position: [-0.14, 2.69, 0.04] });
+        // 唱臂支架與金屬臂
+        batch.addCylinder(0.055, 0.065, 0.14, 8, { color: '#C2C8CE', objectId: oidLandmark, position: [0.36, 2.77, -0.22] });
+        batch.addBox(0.032, 0.028, 0.52, {
+          color: '#D4DAE0',
+          objectId: oidLandmark,
+          position: [0.24, 2.83, 0.02],
+          rotation: [0, -0.45, 0],
+        });
+        // 緩轉黑膠大唱片（獨立轉軸，靜止 0fps 時定格）
+        turntableDisc = new THREE.Group();
+        turntableDisc.position.set(-0.24, 2.76, 0.06);
+        bounceGroup.add(turntableDisc);
+        const discBatch = new StaticBatchBuilder();
+        discBatch.addCylinder(0.42, 0.42, 0.035, 16, { color: '#262426', objectId: oidLandmark, position: [0, 0, 0] });
+        discBatch.addCylinder(0.145, 0.145, 0.042, 12, { color: '#E69F4E', objectId: oidLandmark, position: [0, 0.004, 0], withEdges: false });
+        discBatch.addBox(0.22, 0.012, 0.022, { color: '#46444A', objectId: oidLandmark, position: [0.24, 0.02, 0], withEdges: false });
+        const discBuilt = discBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+          sharedMaterial: ctx.batchMaterial,
+        });
+        turntableDisc.add(discBuilt.group);
+        disposables.push(discBuilt);
+
+        // 右側屋頂復古音箱
+        batch.addBox(0.42, 0.62, 0.36, { color: '#4B505A', objectId: oidLandmark, position: [0.76, 2.75, -0.06] });
+        batch.addCylinder(0.11, 0.11, 0.03, 10, {
+          color: '#D99148',
+          objectId: oidLandmark,
+          position: [0.76, 2.88, 0.125],
+          rotation: [Math.PI / 2, 0, 0],
+          withEdges: false,
+        });
+        batch.addCylinder(0.135, 0.135, 0.03, 10, {
+          color: '#2E2925',
+          objectId: oidLandmark,
+          position: [0.76, 2.62, 0.125],
+          rotation: [Math.PI / 2, 0, 0],
+          withEdges: false,
+        });
+      } else if (archetype === 'florist') {
+        // 屋頂法式玻璃花房溫室地標（斜頂白框溫室＋滿溢粉嫩屋頂花床）
+        batch.addBox(1.56, 0.58, 1.28, { color: '#DCE8E4', objectId: oidLandmark, position: [0, 2.73, -0.04] });
+        // 奶油白溫室立框
+        for (const gx of [-0.76, -0.26, 0.26, 0.76]) {
+          batch.addBox(0.045, 0.60, 0.045, { color: '#FAF4EB', objectId: oidLandmark, position: [gx, 2.73, 0.60], withEdges: false });
+        }
+        batch.addCone(1.14, 0.52, 4, {
+          color: '#B8D4CC',
+          objectId: oidLandmark,
+          position: [0, 3.28, -0.04],
+          rotation: [0, Math.PI / 4, 0],
+        });
+        // 屋頂溫室前側滿開粉嫩花團
+        const roofBlooms: Array<[number, number, string]> = [
+          [-0.54, 0.72, '#F2B2AE'],
+          [-0.20, 0.74, '#FFE182'],
+          [0.16, 0.72, '#D4C4E2'],
+          [0.50, 0.74, '#F5C4BE'],
+        ];
+        for (const [rx, rz, col] of roofBlooms) {
+          batch.addDodecahedron(0.12, { color: '#7A9A7E', objectId: oidLandmark, position: [rx, 2.52, rz] });
+          batch.addSphere(0.075, 6, 5, { color: col, objectId: oidLandmark, position: [rx, 2.64, rz + 0.03], withEdges: false });
+        }
       } else {
         // 轉角玻璃花屋＋屋頂緩轉木質小風車地標＋街角大樹小長凳
         batch.addBox(1.52, 0.54, 1.32, { color: '#D7E6D8', objectId: oidLandmark, position: [-0.12, 2.71, -0.02] });
@@ -1100,19 +1334,24 @@ export function assemblePhase1Shop(
         });
         // 風車塔柱
         batch.addCylinder(0.08, 0.14, 0.58, 8, { color: pal.wood, objectId: oidLandmark, position: [0.62, 2.72, 0.25] });
-        // 可轉動 4 葉木質小風車葉片
+        // 可轉動 4 葉木質小風車葉片（合併為單一批次，12 DC → 3 DC）
         windmillBlades = new THREE.Group();
         windmillBlades.position.set(0.62, 2.98, 0.38);
         bounceGroup.add(windmillBlades);
+        const bladeBatch = new StaticBatchBuilder();
         for (let b = 0; b < 4; b++) {
-          const blade = addStylizedPart(windmillBlades, new THREE.BoxGeometry(0.11, 0.42, 0.024), ctx, {
+          bladeBatch.addBox(0.11, 0.42, 0.024, {
             color: b % 2 === 0 ? '#F5EFE6' : '#7A9A7E',
             objectId: oidLandmark,
             position: [Math.sin((b * Math.PI) / 2) * 0.22, Math.cos((b * Math.PI) / 2) * 0.22, 0],
             rotation: [0, 0, -(b * Math.PI) / 2],
           });
-          disposables.push(blade.mesh.geometry, blade.material);
         }
+        const bladeBuilt = bladeBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+          sharedMaterial: ctx.batchMaterial,
+        });
+        windmillBlades.add(bladeBuilt.group);
+        disposables.push(bladeBuilt);
         // 街角迷你大樹
         batchPottedPlant(batch, oidProps, 1.18, 0.0, 0.96, 1.65, '#B88A60');
       }
@@ -1120,9 +1359,14 @@ export function assemblePhase1Shop(
   }
 
   // 將所有靜態幾何一次性合併成 1 Mesh + 1 LineSegments（僅 2 Draw Calls！）
-  const batched = batch.build(ctx.sharedUniforms, ctx.edgeMaterial);
+  const batched = batch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
   bounceGroup.add(batched.group);
   disposables.push(batched);
+  if (steam) {
+    disposables.push(steam);
+  }
 
   // 升級慶祝＆愛心爆發粒子系統
   const roofTopY = level === 1 ? 1.95 : level === 2 ? 1.75 : level === 3 ? 2.65 : 3.45;
@@ -1199,9 +1443,12 @@ export function assemblePhase1Shop(
       steam.update(steamAmt, animTime);
     }
 
-    // Lv.4 植栽風車葉片緩轉（僅於活躍幀推進，0fps 時定格）
+    // Lv.4 植栽風車葉片與黑膠大唱片緩轉（僅於活躍幀推進，0fps 時定格）
     if (windmillBlades) {
       windmillBlades.rotation.z = -animTime * 0.85;
+    }
+    if (turntableDisc) {
+      turntableDisc.rotation.y = -animTime * 0.95;
     }
 
     const lightStrength = Math.max(winLit * 0.65, signGlow * 0.85, lampLit * 0.85, carpetAmount);

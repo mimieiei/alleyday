@@ -1,12 +1,123 @@
 import { getDefaultStreetName, t } from './i18n';
-import { sanitizeMemoContent, sanitizeStreetName } from './rules';
-import type { Locale, PostcardRenderOptions, ReceiptRenderOptions } from './types';
+import { normalizeThemeId, sanitizeMemoContent, sanitizeStreetName } from './rules';
+import type {
+  Locale,
+  PostcardRenderOptions,
+  ReceiptRenderOptions,
+  ThemeId,
+} from './types';
 
 const FONT_MONO = "'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'Noto Sans Mono CJK TC', monospace";
 
 const INK_COLOR = '#2E2925';
 const MUTED_INK = '#6E6358';
 const VERMILION = '#C23B2B';
+
+interface SeasonalCanvasPalette {
+  paperBg: string;
+  gridLine: string;
+  cardBg: string;
+  borderAccent: string;
+  badgeBg: string;
+  stampColor: string;
+  motifColor: string;
+  motif: 'lantern' | 'petal' | 'leaf' | 'snow';
+}
+
+const SEASONAL_PALETTES: Record<ThemeId, SeasonalCanvasPalette> = {
+  'taipei-daily': {
+    paperBg: '#F4EDE0',
+    gridLine: '#E2D6C2',
+    cardBg: '#FCF8EE',
+    borderAccent: '#C46D5E',
+    badgeBg: '#FFF0C8',
+    stampColor: 'rgba(194, 59, 43, 0.86)',
+    motifColor: 'rgba(217, 132, 72, 0.28)',
+    motif: 'lantern',
+  },
+  'sakura-breeze': {
+    paperBg: '#F7ECEE',
+    gridLine: '#E8D4D8',
+    cardBg: '#FFF9FA',
+    borderAccent: '#C96B84',
+    badgeBg: '#FDE4EC',
+    stampColor: 'rgba(196, 85, 115, 0.86)',
+    motifColor: 'rgba(222, 135, 160, 0.34)',
+    motif: 'petal',
+  },
+  'autumn-sun': {
+    paperBg: '#F4E9D8',
+    gridLine: '#E2CEB0',
+    cardBg: '#FDF7EC',
+    borderAccent: '#C46A32',
+    badgeBg: '#FCE7CC',
+    stampColor: 'rgba(184, 79, 36, 0.86)',
+    motifColor: 'rgba(205, 118, 56, 0.32)',
+    motif: 'leaf',
+  },
+  'snowy-night': {
+    paperBg: '#E7EEF5',
+    gridLine: '#D1DCE8',
+    cardBg: '#F7FAFD',
+    borderAccent: '#4E6E8E',
+    badgeBg: '#E1ECF6',
+    stampColor: 'rgba(59, 91, 124, 0.88)',
+    motifColor: 'rgba(116, 152, 186, 0.32)',
+    motif: 'snow',
+  },
+};
+
+function drawSeasonalPaperMotifs(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  palette: SeasonalCanvasPalette
+): void {
+  ctx.save();
+  ctx.fillStyle = palette.motifColor;
+  ctx.strokeStyle = palette.motifColor;
+  let seed = 4207;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  for (let i = 0; i < 34; i += 1) {
+    const px = rand() * width;
+    const py = rand() * height;
+    const r = 5 + rand() * 8;
+    const angle = rand() * Math.PI * 2;
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(angle);
+    if (palette.motif === 'petal') {
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r * 1.15, r * 0.58, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (palette.motif === 'leaf') {
+      ctx.beginPath();
+      ctx.moveTo(-r, 0);
+      ctx.quadraticCurveTo(0, -r * 0.85, r, 0);
+      ctx.quadraticCurveTo(0, r * 0.85, -r, 0);
+      ctx.fill();
+    } else if (palette.motif === 'snow') {
+      ctx.lineWidth = 1.8;
+      for (let k = 0; k < 3; k += 1) {
+        const a = (k * Math.PI) / 3;
+        ctx.beginPath();
+        ctx.moveTo(-Math.cos(a) * r, -Math.sin(a) * r);
+        ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        ctx.stroke();
+      }
+    } else {
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.65, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+}
 
 function getSansFont(locale: Locale): string {
   if (locale === 'ja') {
@@ -52,10 +163,11 @@ function drawGraphPaperBackground(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
-  isNight = false
+  isNight = false,
+  seasonalPalette?: SeasonalCanvasPalette
 ): void {
-  const bg = isNight ? '#ECE5D8' : '#F4EFE6';
-  const grid = isNight ? '#DDD3C2' : '#E3DACB';
+  const bg = seasonalPalette ? seasonalPalette.paperBg : isNight ? '#ECE5D8' : '#F4EFE6';
+  const grid = seasonalPalette ? seasonalPalette.gridLine : isNight ? '#DDD3C2' : '#E3DACB';
 
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, width, height);
@@ -85,6 +197,10 @@ function drawGraphPaperBackground(
     const py = nextRand() * height;
     const sz = 1 + nextRand() * 2;
     ctx.fillRect(px, py, sz, sz);
+  }
+
+  if (seasonalPalette) {
+    drawSeasonalPaperMotifs(ctx, width, height, seasonalPalette);
   }
 }
 
@@ -290,17 +406,19 @@ function drawCornerStamp(
   cx: number,
   cy: number,
   locale: Locale,
-  radius = 48
+  radius = 48,
+  override?: { topText?: string; color?: string }
 ): void {
   const fontSans = getSansFont(locale);
-  const topText = t(locale, 'canvas.cornerStampTop');
+  const topText = override?.topText ?? t(locale, 'canvas.cornerStampTop');
   const bottomText = t(locale, 'canvas.cornerStampBottom');
+  const strokeColor = override?.color ?? 'rgba(194, 59, 43, 0.82)';
 
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate(-0.16);
-  ctx.strokeStyle = 'rgba(194, 59, 43, 0.82)';
-  ctx.fillStyle = 'rgba(194, 59, 43, 0.85)';
+  ctx.strokeStyle = strokeColor;
+  ctx.fillStyle = strokeColor;
   ctx.lineWidth = 3;
 
   ctx.beginPath();
@@ -329,7 +447,8 @@ function drawVermilionPersonaStamp(
   cy: number,
   stampLabel: string,
   locale: Locale,
-  radius = 86
+  radius = 86,
+  stampColor = 'rgba(194, 59, 43, 0.86)'
 ): void {
   const fontSans = getSansFont(locale);
   const topCaption = t(locale, 'canvas.stampTop');
@@ -339,8 +458,8 @@ function drawVermilionPersonaStamp(
   ctx.translate(cx, cy);
   ctx.rotate(-0.24);
 
-  ctx.strokeStyle = 'rgba(194, 59, 43, 0.86)';
-  ctx.fillStyle = 'rgba(194, 59, 43, 0.88)';
+  ctx.strokeStyle = stampColor;
+  ctx.fillStyle = stampColor;
 
   // 外粗圈
   ctx.lineWidth = 5;
@@ -490,8 +609,11 @@ export async function renderPostcardPng(options: PostcardRenderOptions): Promise
 
   const streetName = sanitizeStreetName(options.streetName, getDefaultStreetName(locale));
   const isNight = Boolean(options.isNight);
+  const isSeasonal = options.edition === 'seasonal';
+  const themeId = normalizeThemeId(options.themeId);
+  const seasonalPalette = isSeasonal ? SEASONAL_PALETTES[themeId] : undefined;
 
-  drawGraphPaperBackground(ctx, width, height, isNight);
+  drawGraphPaperBackground(ctx, width, height, isNight, seasonalPalette);
 
   const padX = 72;
   const padTop = options.aspect === '9:16' ? 118 : 76;
@@ -507,14 +629,23 @@ export async function renderPostcardPng(options: PostcardRenderOptions): Promise
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 14;
   drawRoundedRectPath(ctx, cardX, cardY, cardW, cardH, 28);
-  ctx.fillStyle = '#FCF9F2';
+  ctx.fillStyle = seasonalPalette ? seasonalPalette.cardBg : '#FCF9F2';
   ctx.fill();
   ctx.restore();
 
   drawRoundedRectPath(ctx, cardX, cardY, cardW, cardH, 28);
-  ctx.strokeStyle = INK_COLOR;
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = seasonalPalette ? seasonalPalette.borderAccent : INK_COLOR;
+  ctx.lineWidth = seasonalPalette ? 3.5 : 3;
   ctx.stroke();
+
+  if (seasonalPalette) {
+    drawRoundedRectPath(ctx, cardX + 12, cardY + 12, cardW - 24, cardH - 24, 22);
+    ctx.strokeStyle = seasonalPalette.borderAccent;
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([8, 6]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
 
   const photoMargin = 38;
   const photoX = cardX + photoMargin;
@@ -564,9 +695,13 @@ export async function renderPostcardPng(options: PostcardRenderOptions): Promise
   const pillY = titleY + 84;
 
   drawRoundedRectPath(ctx, textX, pillY, pillW, pillH, 24);
-  ctx.fillStyle = allLit ? '#FFF0C8' : '#F2E9DA';
+  ctx.fillStyle = seasonalPalette
+    ? seasonalPalette.badgeBg
+    : allLit
+      ? '#FFF0C8'
+      : '#F2E9DA';
   ctx.fill();
-  ctx.strokeStyle = INK_COLOR;
+  ctx.strokeStyle = seasonalPalette ? seasonalPalette.borderAccent : INK_COLOR;
   ctx.lineWidth = 2;
   ctx.stroke();
 
@@ -575,7 +710,19 @@ export async function renderPostcardPng(options: PostcardRenderOptions): Promise
   ctx.fillText(pillText, textX + 22, pillY + pillH / 2 + 1, maxPillW - 44);
 
   if (options.showBrandStamp !== false) {
-    drawCornerStamp(ctx, cardX + cardW - 102, cardY + cardH - 104, locale, 48);
+    drawCornerStamp(
+      ctx,
+      cardX + cardW - 102,
+      cardY + cardH - 104,
+      locale,
+      48,
+      seasonalPalette
+        ? {
+            topText: t(locale, `canvas.themeStamp.${themeId}`),
+            color: seasonalPalette.stampColor,
+          }
+        : undefined
+    );
   }
 
   return canvas.toDataURL('image/png');
@@ -605,8 +752,11 @@ export async function renderReceiptPng(options: ReceiptRenderOptions): Promise<s
   }
 
   const streetName = sanitizeStreetName(options.streetName, getDefaultStreetName(locale));
+  const isSeasonal = options.edition === 'seasonal';
+  const themeId = normalizeThemeId(options.themeId);
+  const seasonalPalette = isSeasonal ? SEASONAL_PALETTES[themeId] : undefined;
 
-  drawGraphPaperBackground(ctx, width, height, Boolean(options.isNight));
+  drawGraphPaperBackground(ctx, width, height, Boolean(options.isNight), seasonalPalette);
 
   const receiptW = 840;
   const receiptX = (width - receiptW) / 2;
@@ -619,13 +769,13 @@ export async function renderReceiptPng(options: ReceiptRenderOptions): Promise<s
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 16;
   buildSerratedReceiptPath(ctx, receiptX, receiptY, receiptW, receiptH, 24, 12);
-  ctx.fillStyle = '#FCF9F2';
+  ctx.fillStyle = seasonalPalette ? seasonalPalette.cardBg : '#FCF9F2';
   ctx.fill();
   ctx.restore();
 
   buildSerratedReceiptPath(ctx, receiptX, receiptY, receiptW, receiptH, 24, 12);
-  ctx.strokeStyle = 'rgba(46, 41, 37, 0.35)';
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = seasonalPalette ? seasonalPalette.borderAccent : 'rgba(46, 41, 37, 0.35)';
+  ctx.lineWidth = seasonalPalette ? 2.5 : 2;
   ctx.stroke();
 
   const innerX = receiptX + 60;
@@ -633,11 +783,14 @@ export async function renderReceiptPng(options: ReceiptRenderOptions): Promise<s
   let y = receiptY + 68;
 
   // 收據標頭
-  ctx.fillStyle = MUTED_INK;
+  ctx.fillStyle = seasonalPalette ? seasonalPalette.borderAccent : MUTED_INK;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';
   ctx.font = `600 20px ${FONT_MONO}`;
-  ctx.fillText(t(locale, 'canvas.receiptSubheader'), width / 2, y);
+  const subheader = seasonalPalette
+    ? `${t(locale, 'canvas.receiptSubheader')} · ${t(locale, 'canvas.seasonalEditionBadge')} (${t(locale, `canvas.themeStamp.${themeId}`)})`
+    : t(locale, 'canvas.receiptSubheader');
+  ctx.fillText(subheader, width / 2, y, innerW);
 
   y += 52;
   ctx.fillStyle = INK_COLOR;
@@ -776,7 +929,8 @@ export async function renderReceiptPng(options: ReceiptRenderOptions): Promise<s
     y + 8,
     options.persona.stampLabel,
     locale,
-    84
+    84,
+    seasonalPalette?.stampColor
   );
 
   y = Math.max(taglineEndY + 26, y + 128);

@@ -1,8 +1,8 @@
 import type {
-  ArchetypeId,
   ArchetypePalette,
   CameraPreset,
   CameraPresetName,
+  EngineArchetypeId,
   PaletteVariantId,
   ShopLevel,
 } from '../types';
@@ -68,14 +68,16 @@ export const CAMERA_PRESETS: Record<CameraPresetName, CameraPreset> = {
   },
 };
 
-export const ARCHETYPE_EMOJI: Record<ArchetypeId, string> = {
+export const ARCHETYPE_EMOJI: Record<EngineArchetypeId, string> = {
   coffee: '☕',
   diner: '🍜',
   bookstore: '📚',
   botanical: '🪴',
+  record: '💿',
+  florist: '💐',
 };
 
-const BASE_PALETTES: Record<ArchetypeId, ArchetypePalette> = {
+const BASE_PALETTES: Record<EngineArchetypeId, ArchetypePalette> = {
   coffee: {
     wall1F: '#EFE8DC',
     wall2F: '#F3ECE0',
@@ -115,6 +117,26 @@ const BASE_PALETTES: Record<ArchetypeId, ArchetypePalette> = {
     awningB: '#F5F1E6',
     accent: '#C47B5A',
     signBorder: '#688A6C',
+  },
+  record: {
+    wall1F: '#4E5666',
+    wall2F: '#E8D9C4',
+    wood: '#7E5438',
+    roof: '#464C59',
+    awningA: '#C67B43',
+    awningB: '#F3E9D8',
+    accent: '#D99148',
+    signBorder: '#C67B43',
+  },
+  florist: {
+    wall1F: '#F2E6DF',
+    wall2F: '#FAF2EC',
+    wood: '#B88A62',
+    roof: '#8BA68E',
+    awningA: '#D9948E',
+    awningB: '#FAF4EB',
+    accent: '#C97B78',
+    signBorder: '#C97B78',
   },
 };
 
@@ -160,7 +182,7 @@ const VARIANT_OVERRIDES: Record<PaletteVariantId, Partial<ArchetypePalette>> = {
 };
 
 export function resolveArchetypePalette(
-  archetype: ArchetypeId,
+  archetype: EngineArchetypeId,
   variant: PaletteVariantId = 'classic'
 ): ArchetypePalette {
   const base = BASE_PALETTES[archetype];

@@ -24,6 +24,43 @@ export type {
 
 export type EngineLocale = Locale;
 
+export type EngineArchetypeId = ArchetypeId | 'record' | 'florist';
+
+export type EngineStreetId = 'main' | 'alley';
+
+export type NormalizedThemeId =
+  | 'taipei-daily'
+  | 'sakura-breeze'
+  | 'autumn-sun'
+  | 'snowy-night';
+
+export type EngineThemeId =
+  | NormalizedThemeId
+  | 'taipei_daily'
+  | 'snow_night'
+  | 'sakura_breeze';
+
+export function normalizeThemeId(themeId?: string): NormalizedThemeId {
+  switch (themeId) {
+    case 'sakura-breeze':
+    case 'sakura_breeze':
+      return 'sakura-breeze';
+    case 'autumn-sun':
+      return 'autumn-sun';
+    case 'snowy-night':
+    case 'snow_night':
+      return 'snowy-night';
+    case 'taipei-daily':
+    case 'taipei_daily':
+    default:
+      return 'taipei-daily';
+  }
+}
+
+export type EngineStreetSnapshotInput = EngineStreetSnapshot & {
+  streetId?: EngineStreetId;
+};
+
 export type ZoomMode = 'overview' | 'closeup';
 
 export type CameraPresetName = 'overview' | 'closeup' | 'widgetSnapshot';
@@ -152,13 +189,17 @@ export interface StreetEngineOptions {
   initialZoomMode?: ZoomMode;
   initialStretchFlags?: Partial<StretchFlags>;
   initialLocale?: EngineLocale;
-  initialSnapshot?: EngineStreetSnapshot;
+  initialThemeId?: EngineThemeId;
+  initialStreetId?: EngineStreetId;
+  initialSnapshot?: EngineStreetSnapshotInput;
 }
 
 export interface StreetEngineController {
   /** 資料驅動同步整條街道 0..5 槽位、公共小物、跨巷串燈與公佈欄便條 */
-  syncStreet(snapshot: EngineStreetSnapshot): void;
+  syncStreet(snapshot: EngineStreetSnapshotInput): void;
   setLocale(locale: EngineLocale): void;
+  setTheme(themeId: EngineThemeId): void;
+  setStreetId(streetId: EngineStreetId): void;
   setTimeOfDay(hour: number): void;
   setRaining(raining: boolean): void;
   setZoomMode(mode: ZoomMode): void;

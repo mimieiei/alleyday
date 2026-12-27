@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { AtmosphereUniforms } from '../types';
+import type { AtmosphereUniforms, EngineStreetId, NormalizedThemeId } from '../types';
 
 interface SkyKeyframe {
   hour: number;
@@ -225,7 +225,9 @@ export function createAtmosphereUniforms(): AtmosphereUniforms {
 export function evaluateAtmosphere(
   rawHour: number,
   isRaining: boolean,
-  out: AtmosphereUniforms
+  out: AtmosphereUniforms,
+  themeId: NormalizedThemeId = 'taipei-daily',
+  streetId: EngineStreetId = 'main'
 ): AtmosphereUniforms {
   const hour = ((rawHour % 24) + 24) % 24;
   out.timeOfDay = hour;
@@ -294,6 +296,45 @@ export function evaluateAtmosphere(
   // 規格書 8.2：貼地暖橘光毯 alpha 午後 0.20 → 深夜 0.38（微雨時額外 +0.04 濕地倒影感）
   out.lightCarpetAlpha =
     THREE.MathUtils.lerp(0.2, 0.38, out.nightFactor) + (isRaining ? 0.04 : 0.0);
+
+  // 季節主題色票微調（保留暖紙手帳基底，讓四季氣氛一眼辨識）
+  if (themeId === 'sakura-breeze') {
+    const dayBlush = new THREE.Color('#FCECEF');
+    const nightPlum = new THREE.Color('#342E46');
+    out.paperColor.lerp(out.nightFactor > 0.5 ? nightPlum : dayBlush, 0.34);
+    out.gridColor.lerp(out.nightFactor > 0.5 ? new THREE.Color('#473E5C') : new THREE.Color('#EBD2D8'), 0.32);
+    out.fogColor.lerp(out.nightFactor > 0.5 ? nightPlum : dayBlush, 0.30);
+    out.ambientTint.lerp(new THREE.Color('#FFE6EE'), 0.24 * (1 - out.nightFactor * 0.5));
+    out.sunTint.lerp(new THREE.Color('#FFD9E2'), 0.22);
+    out.sidewalkColor.lerp(new THREE.Color('#E8D6D4'), 0.18 * (1 - out.nightFactor * 0.6));
+  } else if (themeId === 'autumn-sun') {
+    const dayAmber = new THREE.Color('#F3E2C7');
+    const nightWarm = new THREE.Color('#362D3B');
+    out.paperColor.lerp(out.nightFactor > 0.5 ? nightWarm : dayAmber, 0.36);
+    out.gridColor.lerp(out.nightFactor > 0.5 ? new THREE.Color('#4A3D4F') : new THREE.Color('#DEC6A2'), 0.34);
+    out.shadowColor.lerp(new THREE.Color('#9E7A65'), 0.26 * (1 - out.nightFactor * 0.5));
+    out.ambientTint.lerp(new THREE.Color('#FFE0B8'), 0.28);
+    out.sunTint.lerp(new THREE.Color('#FFB86C'), 0.35);
+    out.lightCarpetAlpha += 0.03;
+  } else if (themeId === 'snowy-night') {
+    const dayFrost = new THREE.Color('#E6EEF7');
+    const nightFrost = new THREE.Color('#222E46');
+    out.paperColor.lerp(out.nightFactor > 0.5 ? nightFrost : dayFrost, 0.44);
+    out.gridColor.lerp(out.nightFactor > 0.5 ? new THREE.Color('#344566') : new THREE.Color('#CDD9EA'), 0.42);
+    out.fogColor.lerp(out.nightFactor > 0.5 ? nightFrost : dayFrost, 0.40);
+    out.sidewalkColor.lerp(out.nightFactor > 0.5 ? new THREE.Color('#5A6780') : new THREE.Color('#DCE4F0'), 0.32);
+    out.asphaltColor.lerp(new THREE.Color('#58657A'), 0.22);
+    out.ambientTint.lerp(new THREE.Color('#C9DCF5'), 0.30);
+    out.sunTint.lerp(new THREE.Color('#DCEBFF'), 0.26);
+    out.lightCarpetAlpha += 0.08;
+  }
+
+  // 延伸巷弄（'alley'）：微幅暖磚石道色調，與主街做出溫柔區隔
+  if (streetId === 'alley') {
+    out.sidewalkColor.lerp(new THREE.Color('#D4BCA6'), 0.22 * (1 - out.nightFactor * 0.45));
+    out.asphaltColor.lerp(new THREE.Color('#7C6F68'), 0.20 * (1 - out.nightFactor * 0.45));
+    out.paperColor.lerp(new THREE.Color('#EFE3D2'), 0.12 * (1 - out.nightFactor * 0.6));
+  }
 
   return out;
 }

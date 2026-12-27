@@ -17,6 +17,7 @@ import {
   createEntitlementState,
   createId,
   createStarterStreetState,
+  evaluateNeighborVisit,
   filterMemos as filterMemosRule,
   findMemoryEcho,
   findNextAvailableSlotIndex,
@@ -26,6 +27,8 @@ import {
   getWeeklyCheckinCount,
   msUntilNextLocalMidnight,
   normalizeScheduleRule,
+  normalizeStreetId,
+  normalizeThemeId,
   sanitizeMemoContent,
   sanitizeShopName,
   sanitizeStreetName,
@@ -55,8 +58,10 @@ import {
   type MemoNote,
   type MemoryEcho,
   type StorageAdapter,
+  type StreetId,
   type StreetState,
   type StreetStoreApi,
+  type ThemeId,
   type UpdateShopInput,
 } from './types';
 
@@ -385,10 +390,38 @@ export function useStreetStore(): StreetStoreApi {
     };
   }, []);
 
-  const activeShops = useMemo(
-    () => state.shops.filter((s) => s.deletedAt === null).sort((a, b) => a.slotIndex - b.slotIndex),
+  const activeStreetId: StreetId = normalizeStreetId(state.activeStreetId);
+
+  const allActiveShops = useMemo(
+    () =>
+      state.shops
+        .filter((s) => s.deletedAt === null)
+        .sort((a, b) => {
+          const sa = normalizeStreetId(a.streetId);
+          const sb = normalizeStreetId(b.streetId);
+          if (sa !== sb) return sa === 'main' ? -1 : 1;
+          return a.slotIndex - b.slotIndex;
+        }),
     [state.shops]
   );
+
+  const activeShops = useMemo(
+    () =>
+      allActiveShops
+        .filter((s) => normalizeStreetId(s.streetId) === activeStreetId)
+        .sort((a, b) => a.slotIndex - b.slotIndex),
+    [allActiveShops, activeStreetId]
+  );
+
+  const streetShopCounts = useMemo<Record<StreetId, number>>(() => {
+    let main = 0;
+    let alley = 0;
+    for (const s of allActiveShops) {
+      if (normalizeStreetId(s.streetId) === 'alley') alley += 1;
+      else main += 1;
+    }
+    return { main, alley };
+  }, [allActiveShops]);
 
   const activeMemos = useMemo(
     () => state.memos.filter((m) => m.deletedAt === null).sort((a, b) => b.createdAt - a.createdAt),
@@ -438,11 +471,43 @@ export function useStreetStore(): StreetStoreApi {
     [commitState]
   );
 
+  const switchStreet = useCallback(
+    (streetId: StreetId) => {
+      const normalized = normalizeStreetId(streetId);
+      const prev = stateRef.current;
+      if (normalizeStreetId(prev.activeStreetId) === normalized) return;
+      commitState({
+        ...prev,
+        activeStreetId: normalized,
+        activeStreetIndex: normalized === 'alley' ? 1 : 0,
+        updatedAt: Date.now(),
+      });
+    },
+    [commitState]
+  );
+
+  const setThemeId = useCallback(
+    (themeId: ThemeId) => {
+      const normalized = normalizeThemeId(themeId);
+      const prev = stateRef.current;
+      if (prev.themeId === normalized) return;
+      commitState({
+        ...prev,
+        themeId: normalized,
+        updatedAt: Date.now(),
+      });
+    },
+    [commitState]
+  );
+
   const createShop = useCallback(
     (input: CreateShopInput): HabitShop | null => {
       const prev = stateRef.current;
-      const currentActive = prev.shops.filter((s) => s.deletedAt === null);
-      const currentSlots = buildSlotConfigs(currentActive, entitlement);
+      const targetStreetId: StreetId = normalizeStreetId(input.streetId ?? prev.activeStreetId);
+      const currentActiveOnStreet = prev.shops.filter(
+        (s) => s.deletedAt === null && normalizeStreetId(s.streetId) === targetStreetId
+      );
+      const currentSlots = buildSlotConfigs(currentActiveOnStreet, entitlement);
 
       let chosenSlot: number | null = null;
       if (typeof input.slotIndex === 'number') {
@@ -452,7 +517,7 @@ export function useStreetStore(): StreetStoreApi {
         }
       }
       if (chosenSlot === null) {
-        chosenSlot = findNextAvailableSlotIndex(currentActive, entitlement);
+        chosenSlot = findNextAvailableSlotIndex(currentActiveOnStreet, entitlement);
       }
       if (chosenSlot === null) {
         return null;
@@ -462,6 +527,7 @@ export function useStreetStore(): StreetStoreApi {
       const defaultName = getLocalizedArchetypeText(input.archetype, localeRef.current).defaultShopName;
       const newShop: HabitShop = {
         id: createId('shop'),
+        streetId: targetStreetId,
         slotIndex: chosenSlot,
         archetype: input.archetype,
         name: sanitizeShopName(input.name, defaultName),
@@ -536,11 +602,14 @@ export function useStreetStore(): StreetStoreApi {
       if (idx === -1) return null;
 
       const shop = prev.shops[idx];
+      const shopStreetId = normalizeStreetId(shop.streetId);
       const dateStr = formatLocalDate(now);
-      const currentActive = prev.shops.filter((s) => s.deletedAt === null);
+      const currentActiveOnStreet = prev.shops.filter(
+        (s) => s.deletedAt === null && normalizeStreetId(s.streetId) === shopStreetId
+      );
 
       if (shop.lastLitDate === dateStr) {
-        const progress = computeTodayProgress(currentActive, prev.checkins, dateStr);
+        const progress = computeTodayProgress(currentActiveOnStreet, prev.checkins, dateStr);
         return {
           shop,
           alreadyLitToday: true,
@@ -552,6 +621,7 @@ export function useStreetStore(): StreetStoreApi {
           newlyUnlockedProps: [],
           allScheduledOpenToday: progress.allScheduledOpenToday,
           checkin: null,
+          neighborVisit: null,
         };
       }
 
@@ -590,12 +660,21 @@ export function useStreetStore(): StreetStoreApi {
       const nextShops = prev.shops.slice();
       nextShops[idx] = updatedShop;
 
+      const neighborVisit = evaluateNeighborVisit(
+        nextShops,
+        updatedShop.id,
+        dateStr,
+        prev.lastNeighborVisitDate,
+        localeRef.current
+      );
+
       const nextState: StreetState = {
         ...prev,
         shops: nextShops,
         checkins: [...prev.checkins, checkin],
         totalStreetLights: nextTotalStreetLights,
         unlockedProps: nextProps,
+        lastNeighborVisitDate: neighborVisit ? dateStr : prev.lastNeighborVisitDate ?? null,
         updatedAt: nowMs,
       };
 
@@ -613,8 +692,10 @@ export function useStreetStore(): StreetStoreApi {
         }
       }
 
-      const nextActive = nextShops.filter((s) => s.deletedAt === null);
-      const progress = computeTodayProgress(nextActive, nextState.checkins, dateStr);
+      const nextActiveOnStreet = nextShops.filter(
+        (s) => s.deletedAt === null && normalizeStreetId(s.streetId) === shopStreetId
+      );
+      const progress = computeTodayProgress(nextActiveOnStreet, nextState.checkins, dateStr);
 
       return {
         shop: updatedShop,
@@ -627,6 +708,7 @@ export function useStreetStore(): StreetStoreApi {
         newlyUnlockedProps,
         allScheduledOpenToday: progress.allScheduledOpenToday,
         checkin,
+        neighborVisit,
       };
     },
     [commitState]
@@ -807,8 +889,9 @@ export function useStreetStore(): StreetStoreApi {
           const clonedShops: HabitShop[] = stateRef.current.shops
             .filter((s) => s.deletedAt === null)
             .slice(0, 3)
-            .map((s, i) => ({
+            .map((s, i): HabitShop => ({
               id: createId('shop'),
+              streetId: 'main',
               slotIndex: i,
               archetype: s.archetype,
               name: s.name,
@@ -874,7 +957,10 @@ export function useStreetStore(): StreetStoreApi {
     shareFallbackTriggered,
     initialSceneHint,
     state,
+    activeStreetId,
     activeShops,
+    allActiveShops,
+    streetShopCounts,
     activeMemos,
     engineSnapshot,
     todayProgress,
@@ -885,7 +971,10 @@ export function useStreetStore(): StreetStoreApi {
     getShopLevelProgress,
     filterMemos,
     setStreetName,
+    switchStreet,
+    setThemeId,
     createShop,
+    addShop: createShop,
     updateShop,
     deleteShop,
     lightShop,

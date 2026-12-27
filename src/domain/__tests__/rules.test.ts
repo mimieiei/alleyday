@@ -24,6 +24,7 @@ import type { CheckinRecord, HabitShop } from '../types';
 function makeShop(overrides: Partial<HabitShop> = {}): HabitShop {
   return {
     id: 'shop_1',
+    streetId: 'main',
     slotIndex: 0,
     archetype: 'coffee',
     name: '早安手沖攤',

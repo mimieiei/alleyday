@@ -5,7 +5,13 @@ import {
   t,
   type Locale,
 } from '../domain/i18n';
-import { MAX_STREET_NAME_LENGTH, type AppMode } from '../domain/types';
+import {
+  MAX_STREET_SLOTS,
+  MAX_STREET_NAME_LENGTH,
+  type AppMode,
+  type StreetId,
+  type ThemeId,
+} from '../domain/types';
 import { formatTimeOfDay } from '../engine/recipes/atmosphere';
 import type { EngineStats, StretchFlags, ZoomMode } from '../engine/types';
 
@@ -13,6 +19,9 @@ export interface TopHudProps {
   locale: Locale;
   mode: AppMode;
   streetName: string;
+  activeStreetId: StreetId;
+  streetShopCounts: Record<StreetId, number>;
+  themeId: ThemeId;
   timeOfDay: number;
   isRaining: boolean;
   zoomMode: ZoomMode;
@@ -25,6 +34,8 @@ export interface TopHudProps {
   skyOpen: boolean;
   onToggleSkyOpen: () => void;
   onSelectLocale: (locale: Locale) => void;
+  onSwitchStreet: (streetId: StreetId) => void;
+  onSelectTheme: (themeId: ThemeId) => void;
   onTimeOfDayChange: (hour: number) => void;
   onToggleRain: () => void;
   onToggleZoom: () => void;
@@ -41,6 +52,29 @@ const SKY_PRESETS = [
   { key: 'hud.presetNight' as const, hour: 22.5 },
 ];
 
+const THEME_OPTIONS: ReadonlyArray<{
+  id: ThemeId;
+  emoji: string;
+  labelKey:
+    | 'theme.taipei-daily'
+    | 'theme.sakura-breeze'
+    | 'theme.autumn-sun'
+    | 'theme.snowy-night';
+}> = [
+  { id: 'taipei-daily', emoji: '🏮', labelKey: 'theme.taipei-daily' },
+  { id: 'sakura-breeze', emoji: '🌸', labelKey: 'theme.sakura-breeze' },
+  { id: 'autumn-sun', emoji: '🍁', labelKey: 'theme.autumn-sun' },
+  { id: 'snowy-night', emoji: '❄️', labelKey: 'theme.snowy-night' },
+];
+
+const STREET_OPTIONS: ReadonlyArray<{
+  id: StreetId;
+  labelKey: 'street.main' | 'street.alley';
+}> = [
+  { id: 'main', labelKey: 'street.main' },
+  { id: 'alley', labelKey: 'street.alley' },
+];
+
 function getWeatherEmoji(hour: number, isRaining: boolean): string {
   if (isRaining) return '🌧️';
   const norm = ((hour % 24) + 24) % 24;
@@ -54,6 +88,9 @@ export function TopHud({
   locale,
   mode,
   streetName,
+  activeStreetId,
+  streetShopCounts,
+  themeId,
   timeOfDay,
   isRaining,
   zoomMode,
@@ -66,6 +103,8 @@ export function TopHud({
   skyOpen,
   onToggleSkyOpen,
   onSelectLocale,
+  onSwitchStreet,
+  onSelectTheme,
   onTimeOfDayChange,
   onToggleRain,
   onToggleZoom,
@@ -164,6 +203,34 @@ export function TopHud({
               {skyOpen ? '▴' : '▾'}
             </span>
           </button>
+
+          {/* 雙街道切換膠囊（主街 / 延伸巷弄，各 6 槽共 12 店） */}
+          {mode !== 'visit' && (
+            <div
+              className="street-switcher"
+              role="group"
+              aria-label={t(locale, 'street.switchAria')}
+            >
+              {STREET_OPTIONS.map((opt) => {
+                const isActive = activeStreetId === opt.id;
+                const count = streetShopCounts[opt.id];
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`street-switch-btn${isActive ? ' is-active' : ''}`}
+                    aria-pressed={isActive}
+                    onClick={() => onSwitchStreet(opt.id)}
+                  >
+                    <span>{t(locale, opt.labelKey)}</span>
+                    <span className="street-switch-count">
+                      {count}/{MAX_STREET_SLOTS}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="top-hud-right">
@@ -370,6 +437,27 @@ export function TopHud({
               >
                 🍃 {t(locale, 'hud.stretchBreeze')}
               </button>
+            </div>
+          </div>
+
+          <div className="sky-theme-section" role="group" aria-label={t(locale, 'theme.title')}>
+            <span className="sky-theme-label">🎨 {t(locale, 'theme.title')}</span>
+            <div className="sky-theme-grid">
+              {THEME_OPTIONS.map((opt) => {
+                const isSelected = themeId === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`pill-btn sky-theme-pill${isSelected ? ' is-active' : ''}`}
+                    aria-pressed={isSelected}
+                    onClick={() => onSelectTheme(opt.id)}
+                  >
+                    <span aria-hidden="true">{opt.emoji}</span>
+                    <span>{t(locale, opt.labelKey)}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

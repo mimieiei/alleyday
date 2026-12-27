@@ -4,6 +4,25 @@ import {
   type SharedSceneUniforms,
 } from '../renderer/shaders/toonPaper.glsl';
 
+export interface StaticBatchBuildOptions {
+  /** Optional shared vertex-color ShaderMaterial (caller owns disposal). */
+  sharedMaterial?: THREE.ShaderMaterial;
+  emissiveColor?: string;
+  emissiveStrength?: number;
+  breezeAmp?: number;
+  /** When breezeAmp > 0, OutlinePipeline Pass 2 needs a single mesh objectId to animate silhouettes. */
+  breezeObjectId?: number;
+  side?: THREE.Side;
+}
+
+export interface StaticBatchBuildResult {
+  group: THREE.Group;
+  mesh: THREE.Mesh | null;
+  edges: THREE.LineSegments | null;
+  material: THREE.ShaderMaterial | null;
+  dispose: () => void;
+}
+
 export interface BatchPartOptions {
   color: string;
   objectId: number;
@@ -119,12 +138,24 @@ export class StaticBatchBuilder {
     return this.addGeometry(new THREE.DodecahedronGeometry(r, 0), options);
   }
 
+  public get vertexCount(): number {
+    return this.positions.length / 3;
+  }
+
+  public get edgeVertexCount(): number {
+    return this.edgePositions.length / 3;
+  }
+
   public build(
     sharedUniforms: SharedSceneUniforms,
-    edgeMaterial: THREE.ShaderMaterial
-  ): { group: THREE.Group; dispose: () => void } {
+    edgeMaterial: THREE.ShaderMaterial,
+    options?: StaticBatchBuildOptions
+  ): StaticBatchBuildResult {
     const group = new THREE.Group();
     const disposables: Array<{ dispose: () => void }> = [];
+    let mesh: THREE.Mesh | null = null;
+    let edges: THREE.LineSegments | null = null;
+    let material: THREE.ShaderMaterial | null = null;
 
     if (this.positions.length > 0) {
       const geo = new THREE.BufferGeometry();
@@ -134,25 +165,51 @@ export class StaticBatchBuilder {
       geo.setAttribute('aColor', new THREE.Float32BufferAttribute(this.colors, 3));
       geo.setAttribute('aObjectId', new THREE.Float32BufferAttribute(this.objectIds, 1));
 
-      const mat = createToonPaperMaterial(sharedUniforms, { useVertexColor: true });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.userData.useVertexObjectId = true;
+      const hasCustomMatProps =
+        options?.emissiveColor !== undefined ||
+        options?.emissiveStrength !== undefined ||
+        options?.breezeAmp !== undefined ||
+        options?.side !== undefined;
+
+      if (options?.sharedMaterial && !hasCustomMatProps) {
+        material = options.sharedMaterial;
+      } else {
+        material = createToonPaperMaterial(sharedUniforms, {
+          useVertexColor: true,
+          emissiveColor: options?.emissiveColor,
+          emissiveStrength: options?.emissiveStrength,
+          breezeAmp: options?.breezeAmp,
+          side: options?.side,
+        });
+        disposables.push(material);
+      }
+
+      mesh = new THREE.Mesh(geo, material);
+      if (options?.breezeAmp && options.breezeObjectId !== undefined) {
+        mesh.userData.objectId = options.breezeObjectId;
+        mesh.userData.breezeAmp = options.breezeAmp;
+      } else {
+        mesh.userData.useVertexObjectId = true;
+      }
       group.add(mesh);
-      disposables.push(geo, mat);
+      disposables.push(geo);
     }
 
     if (this.edgePositions.length > 0) {
       const edgeGeo = new THREE.BufferGeometry();
       edgeGeo.setAttribute('position', new THREE.Float32BufferAttribute(this.edgePositions, 3));
-      const lines = new THREE.LineSegments(edgeGeo, edgeMaterial);
-      lines.renderOrder = 2;
-      lines.userData.isInkEdge = true;
-      group.add(lines);
+      edges = new THREE.LineSegments(edgeGeo, edgeMaterial);
+      edges.renderOrder = 2;
+      edges.userData.isInkEdge = true;
+      group.add(edges);
       disposables.push(edgeGeo);
     }
 
     return {
       group,
+      mesh,
+      edges,
+      material,
       dispose: () => {
         for (const d of disposables) d.dispose();
       },

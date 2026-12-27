@@ -6,6 +6,8 @@ import {
   formatLocalDate,
   isRecord,
   normalizeScheduleRule,
+  normalizeStreetId,
+  normalizeThemeId,
   sanitizeMemoContent,
   sanitizeShopName,
   sanitizeStreetName,
@@ -24,6 +26,7 @@ import {
   type ScheduleRule,
   type ShopLevel,
   type StorageAdapter,
+  type StreetId,
   type StreetState,
   type ThemeId,
   type WeatherOverride,
@@ -40,7 +43,14 @@ function isValidDateString(value: unknown): value is string {
 }
 
 function isArchetypeId(value: unknown): value is ArchetypeId {
-  return value === 'coffee' || value === 'diner' || value === 'bookstore' || value === 'botanical';
+  return (
+    value === 'coffee' ||
+    value === 'diner' ||
+    value === 'bookstore' ||
+    value === 'botanical' ||
+    value === 'record' ||
+    value === 'florist'
+  );
 }
 
 function isPaletteVariantId(value: unknown): value is PaletteVariantId {
@@ -56,10 +66,6 @@ function isPaletteVariantId(value: unknown): value is PaletteVariantId {
 
 function isPublicPropId(value: unknown): value is PublicPropId {
   return value === 'lamp' || value === 'bench' || value === 'cat' || value === 'vending';
-}
-
-function isThemeId(value: unknown): value is ThemeId {
-  return value === 'taipei_daily' || value === 'snow_night' || value === 'sakura_breeze';
 }
 
 function isWeatherOverride(value: unknown): value is WeatherOverride {
@@ -114,7 +120,10 @@ export function validateAndNormalizeStreetState(
   }
 
   const now = Date.now();
-  const usedSlots = new Set<number>();
+  const usedSlotsByStreet: Record<StreetId, Set<number>> = {
+    main: new Set<number>(),
+    alley: new Set<number>(),
+  };
   const shops: HabitShop[] = [];
 
   for (const item of raw.shops) {
@@ -124,15 +133,19 @@ export function validateAndNormalizeStreetState(
       return { ok: false, error: `無效的店鋪原型：${String(rawArch)}` };
     }
     const archetype = rawArch;
+    const streetId: StreetId = normalizeStreetId(item.streetId);
     const deletedAt = typeof item.deletedAt === 'number' && Number.isFinite(item.deletedAt) ? item.deletedAt : null;
 
+    const usedSlots = usedSlotsByStreet[streetId];
     let slotIndex =
-      typeof item.slotIndex === 'number' && Number.isInteger(item.slotIndex) ? item.slotIndex : shops.length;
+      typeof item.slotIndex === 'number' && Number.isInteger(item.slotIndex)
+        ? item.slotIndex
+        : usedSlots.size;
     if (slotIndex < 0 || slotIndex >= MAX_STREET_SLOTS) {
       slotIndex = Math.max(0, Math.min(MAX_STREET_SLOTS - 1, slotIndex));
     }
     if (deletedAt === null) {
-      // 防止匯入重複槽位，自動順移至下一個空槽
+      // 防止匯入重複槽位，依各街道獨立順移至下一個空槽（每街 6 店，雙街最高 12 店）
       if (usedSlots.has(slotIndex)) {
         let freeSlot = -1;
         for (let i = 0; i < MAX_STREET_SLOTS; i += 1) {
@@ -163,6 +176,7 @@ export function validateAndNormalizeStreetState(
 
     shops.push({
       id: shopId,
+      streetId,
       slotIndex,
       archetype,
       name: sanitizeShopName(typeof item.name === 'string' ? item.name : ''),
@@ -232,15 +246,22 @@ export function validateAndNormalizeStreetState(
     : [];
   const unlockedProps = computeUnlockedProps(totalStreetLights, rawProps);
 
-  const themeId: ThemeId = isThemeId(raw.themeId) ? raw.themeId : 'taipei_daily';
+  const themeId: ThemeId = normalizeThemeId(raw.themeId);
   const weatherOverride: WeatherOverride = isWeatherOverride(raw.weatherOverride)
     ? raw.weatherOverride
     : 'auto';
+  const activeStreetId: StreetId =
+    raw.activeStreetId === 'alley' || raw.activeStreetId === 'main'
+      ? raw.activeStreetId
+      : raw.activeStreetIndex === 1
+        ? 'alley'
+        : 'main';
 
   const normalized: StreetState = {
     schemaVersion: SCHEMA_VERSION,
     streetName: sanitizeStreetName(typeof raw.streetName === 'string' ? raw.streetName : '我的小街'),
-    activeStreetIndex: raw.activeStreetIndex === 1 ? 1 : 0,
+    activeStreetId,
+    activeStreetIndex: activeStreetId === 'alley' ? 1 : 0,
     themeId,
     weatherOverride,
     shops,
@@ -249,6 +270,7 @@ export function validateAndNormalizeStreetState(
     totalStreetLights,
     unlockedProps,
     lastEchoDate: isValidDateString(raw.lastEchoDate) ? raw.lastEchoDate : null,
+    lastNeighborVisitDate: isValidDateString(raw.lastNeighborVisitDate) ? raw.lastNeighborVisitDate : null,
     lastSeasonPreviewAt:
       typeof raw.lastSeasonPreviewAt === 'number' && Number.isFinite(raw.lastSeasonPreviewAt)
         ? raw.lastSeasonPreviewAt

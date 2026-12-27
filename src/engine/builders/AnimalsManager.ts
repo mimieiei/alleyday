@@ -116,7 +116,9 @@ function buildShibaInu(ctx: MeshHelperContext): {
   batch.addSphere(0.019, 6, 5, { color: '#2E2925', objectId: oid, position: [hx, hy - 0.016, hz + 0.150], withEdges: false });
   batch.addSphere(0.016, 6, 5, { color: '#F08B8E', objectId: oid, position: [hx, hy - 0.052, hz + 0.142], withEdges: false });
 
-  const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial);
+  const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
   bodyPivot.add(built.group);
 
   // 獨立可愛柴犬捲捲尾（點擊時開心快速搖擺！）
@@ -298,7 +300,9 @@ function buildCalicoCat(ctx: MeshHelperContext): {
     withEdges: false,
   });
 
-  const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial);
+  const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
   bodyPivot.add(built.group);
 
   const hitGeo = new THREE.BoxGeometry(0.56, 0.52, 0.56);
@@ -400,7 +404,9 @@ function buildDaytimeSparrows(ctx: MeshHelperContext): {
     batch.addSphere(0.011, 5, 4, { color: '#2E2925', objectId: oid, position: [-0.036, 0.102, 0.058], withEdges: false });
     batch.addSphere(0.011, 5, 4, { color: '#2E2925', objectId: oid, position: [0.036, 0.102, 0.058], withEdges: false });
 
-    const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial);
+    const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
     pivot.add(built.group);
     disposables.push(built);
 

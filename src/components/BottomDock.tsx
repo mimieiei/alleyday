@@ -4,6 +4,7 @@ import {
   MAX_STREET_SLOTS,
   type AppMode,
   type HabitShop,
+  type NeighborVisitEvent,
   type ShopDailyStatus,
 } from '../domain/types';
 
@@ -23,7 +24,9 @@ export interface BottomDockProps {
   memoCount: number;
   getShopDailyStatus: (shop: HabitShop) => ShopDailyStatus;
   toast: PostLightToast | null;
+  neighborVisit: NeighborVisitEvent | null;
   onDismissToast: () => void;
+  onDismissNeighborVisit: () => void;
   onToastWriteMemo: (shopId: string) => void;
   onSelectShop: (shopId: string) => void;
   onOpenNewShop: () => void;
@@ -40,7 +43,9 @@ export function BottomDock({
   memoCount,
   getShopDailyStatus,
   toast,
+  neighborVisit,
   onDismissToast,
+  onDismissNeighborVisit,
   onToastWriteMemo,
   onSelectShop,
   onOpenNewShop,
@@ -73,6 +78,30 @@ export function BottomDock({
 
   return (
     <div className="bottom-dock-wrap" aria-label={t(locale, 'app.name')}>
+      {neighborVisit && (
+        <div
+          className="neighbor-visit-capsule"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="neighbor-visit-body">
+            <span className="neighbor-visit-badge">
+              💌 {t(locale, 'neighbor.badge')} · {neighborVisit.fromShopName} → {neighborVisit.toShopName}
+            </span>
+            <span className="neighbor-visit-msg">{neighborVisit.message}</span>
+          </div>
+          <button
+            type="button"
+            className="banner-link-btn"
+            onClick={onDismissNeighborVisit}
+            aria-label={t(locale, 'hud.close')}
+            style={{ textDecoration: 'none', opacity: 0.65 }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {toast && (
         <div
           className={`post-light-toast${toast.isCelebration ? ' post-light-toast--celebrate' : ''}`}

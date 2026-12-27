@@ -26,14 +26,39 @@ import {
   type Locale,
   type MemoNote,
   type MemoryEcho,
+  type NeighborVisitEvent,
   type PaletteVariantId,
   type PublicPropId,
   type ScheduleRule,
   type ShopDailyStatus,
   type ShopLevel,
   type SlotConfig,
+  type StreetId,
   type StreetState,
+  type ThemeId,
 } from './types';
+
+export function normalizeStreetId(value: unknown): StreetId {
+  return value === 'alley' ? 'alley' : 'main';
+}
+
+export function normalizeThemeId(value: unknown): ThemeId {
+  switch (value) {
+    case 'sakura-breeze':
+    case 'sakura_breeze':
+      return 'sakura-breeze';
+    case 'autumn-sun':
+    case 'autumn_sun':
+      return 'autumn-sun';
+    case 'snowy-night':
+    case 'snow_night':
+      return 'snowy-night';
+    case 'taipei-daily':
+    case 'taipei_daily':
+    default:
+      return 'taipei-daily';
+  }
+}
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -524,6 +549,89 @@ export function findNextAvailableSlotIndex(
   return vacant ? vacant.index : null;
 }
 
+const NEIGHBOR_VISIT_TEMPLATES: Record<Locale, readonly string[]> = {
+  'zh-TW': [
+    '《{from}》探頭打招呼：「《{to}》也點燈了呢，今晚一起慢慢營業吧！」',
+    '《{from}》順手遞來一杯熱茶，替剛開張的《{to}》加油。',
+    '街角飄來陣陣香氣，《{from}》笑著朝《{to}》揮了揮手。',
+    '《{from}》在騎樓下留了張小紙條：「看見《{to}》亮燈，整條街都暖起來了！」',
+  ],
+  ja: [
+    '《{from}》がひょっこり顔を出しました：「《{to}》も灯りが点いたね、今夜もゆっくりいこう！」',
+    '《{from}》からあたたかいお茶の差し入れ。オープンした《{to}》へ小さなエール。',
+    '路地裏にやさしい香りが広がり、《{from}》が《{to}》へ笑顔で手を振りました。',
+    '《{from}》からの小さなメモ：「《{to}》の明かりを見ると、通り全体がほっとするよ！」',
+  ],
+  en: [
+    '"{from}" waves across the lane: "Glad to see {to} glowing tonight!"',
+    '"{from}" drops off a warm cup of tea to cheer on "{to}" for opening up.',
+    'A cozy breeze drifts by as "{from}" gives "{to}" a friendly nod across the street.',
+    '"{from}" left a tiny note: "The whole alley feels warmer whenever {to} lights up."',
+  ],
+};
+
+function hashStringDeterministic(input: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * 鄰居串門子彩蛋（純規則）：
+ * - 每日最多觸發 1 次（lastVisitDate === todayStr 時回傳 null）
+ * - 同街道需有 >= 2 家未刪除店鋪（至少 1 位鄰居）
+ * - 依日期與店鋪 ID 穩定挑選鄰居與溫暖 1 行微對話（繁中／日文／英文）
+ */
+export function evaluateNeighborVisit(
+  shops: HabitShop[],
+  checkedInShopId: string,
+  todayStr: string,
+  lastVisitDate: string | null | undefined,
+  locale: Locale = 'zh-TW'
+): NeighborVisitEvent | null {
+  if (lastVisitDate && lastVisitDate === todayStr) {
+    return null;
+  }
+
+  const active = shops.filter((s) => s.deletedAt === null);
+  const targetShop = active.find((s) => s.id === checkedInShopId);
+  if (!targetShop) {
+    return null;
+  }
+
+  const targetStreet: StreetId = normalizeStreetId(targetShop.streetId);
+  const neighbors = active.filter(
+    (s) => s.id !== checkedInShopId && normalizeStreetId(s.streetId) === targetStreet
+  );
+  if (neighbors.length === 0) {
+    return null;
+  }
+
+  // 優先挑選今日也已營業的鄰居，增加整條街互相陪伴的活絡感
+  const openNeighbors = neighbors.filter((s) => s.lastLitDate === todayStr);
+  const pool = openNeighbors.length > 0 ? openNeighbors : neighbors;
+  const seed = hashStringDeterministic(`${todayStr}:${checkedInShopId}:${pool.length}`);
+  const fromShop = pool[seed % pool.length];
+
+  const templates = NEIGHBOR_VISIT_TEMPLATES[locale] ?? NEIGHBOR_VISIT_TEMPLATES['zh-TW'];
+  const template = templates[(seed >>> 4) % templates.length];
+  const message = template
+    .replaceAll('{from}', fromShop.name)
+    .replaceAll('{to}', targetShop.name);
+
+  return {
+    fromShopId: fromShop.id,
+    toShopId: targetShop.id,
+    fromShopName: fromShop.name,
+    toShopName: targetShop.name,
+    message,
+    triggeredAt: todayStr,
+  };
+}
+
 /** 產生直接餵給 3D 引擎 syncStreet() 的唯讀街道快照 */
 export function buildEngineStreetSnapshot(
   state: StreetState,
@@ -533,8 +641,9 @@ export function buildEngineStreetSnapshot(
   todayStr: string = formatLocalDate(),
   locale: Locale = 'zh-TW'
 ): EngineStreetSnapshot {
+  const streetId: StreetId = normalizeStreetId(state.activeStreetId);
   const activeShops = state.shops
-    .filter((s) => s.deletedAt === null)
+    .filter((s) => s.deletedAt === null && normalizeStreetId(s.streetId) === streetId)
     .sort((a, b) => a.slotIndex - b.slotIndex);
 
   const shopById = new Map<string, HabitShop>();
@@ -587,9 +696,10 @@ export function buildEngineStreetSnapshot(
 
   return {
     streetName: state.streetName,
+    streetId,
     mode,
     locale,
-    themeId: state.themeId,
+    themeId: normalizeThemeId(state.themeId),
     slots,
     unlockedProps: computeUnlockedProps(state.totalStreetLights, state.unlockedProps),
     allScheduledOpenToday: progress.allScheduledOpenToday,
@@ -645,6 +755,7 @@ export function createStarterStreetState(
     paletteVariant: PaletteVariantId
   ): HabitShop => ({
     id: createId('shop'),
+    streetId: 'main',
     slotIndex,
     archetype,
     name,
@@ -667,8 +778,9 @@ export function createStarterStreetState(
   return {
     schemaVersion: SCHEMA_VERSION,
     streetName: getDefaultStreetName(locale),
+    activeStreetId: 'main',
     activeStreetIndex: 0,
-    themeId: 'taipei_daily',
+    themeId: 'taipei-daily',
     weatherOverride: 'auto',
     shops,
     checkins: [],
@@ -676,6 +788,7 @@ export function createStarterStreetState(
     totalStreetLights: 0,
     unlockedProps: [],
     lastEchoDate: null,
+    lastNeighborVisitDate: null,
     lastSeasonPreviewAt: null,
     createdAt: ts,
     updatedAt: ts,

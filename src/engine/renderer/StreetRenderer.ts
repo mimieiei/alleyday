@@ -1,31 +1,41 @@
 import * as THREE from 'three';
-import type {
-  AnimalTapEvent,
-  EngineLocale,
-  EngineStats,
-  EngineStreetSnapshot,
-  ShopAnchor,
-  ShopTapEvent,
-  SnapshotOptions,
-  StreetAnchorsPayload,
-  StreetEngineController,
-  StreetEngineOptions,
-  StretchFlags,
-  VacantSlotAnchor,
-  VacantSlotTapEvent,
-  ZoomMode,
+import {
+  normalizeThemeId,
+  type AnimalTapEvent,
+  type EngineLocale,
+  type EngineStats,
+  type EngineStreetId,
+  type EngineStreetSnapshotInput,
+  type EngineThemeId,
+  type NormalizedThemeId,
+  type ShopTapEvent,
+  type SnapshotOptions,
+  type StreetAnchorsPayload,
+  type StreetEngineController,
+  type StreetEngineOptions,
+  type StretchFlags,
+  type VacantSlotTapEvent,
+  type ZoomMode,
 } from '../types';
 import { createAtmosphereUniforms, evaluateAtmosphere } from '../recipes/atmosphere';
 import {
-  ARCHETYPE_EMOJI,
   PUBLIC_PROP_POSITIONS,
   STREET_SLOT_POSITIONS,
 } from '../recipes/streetSlots';
-import type { SharedSceneUniforms } from './shaders/toonPaper.glsl';
+import {
+  createToonPaperMaterial,
+  type SharedSceneUniforms,
+} from './shaders/toonPaper.glsl';
 import { createEdgeJitterMaterial } from './shaders/edgeJitter.glsl';
 import { createGroundGridMaterial } from './shaders/groundGrid.glsl';
 import { OutlinePipeline } from './OutlinePipeline';
 import { IsoCamera } from './IsoCamera';
+import { StreetPicker } from './StreetPicker';
+import {
+  captureStreetSnapshot,
+  StreetReplayController,
+} from './StreetSnapshotAndReplay';
+import { computeOccupiedBounds, computeSceneAnchors } from './StreetAnchors';
 import { assemblePhase1Shop, type AssembledShopHandle } from '../builders/ShopAssembler';
 import type { MeshHelperContext } from '../builders/PropsBuilder';
 import {
@@ -43,22 +53,13 @@ import {
 import { buildStreetScenery, type StreetSceneryHandle } from '../builders/StreetSceneryBuilder';
 import { buildAnimalsManager, type AnimalsManagerHandle } from '../builders/AnimalsManager';
 import { RainSystem } from '../builders/RainSystem';
+import { SeasonalParticles } from '../builders/SeasonalParticles';
+import { buildAlleyAccent, type AlleyAccentHandle } from '../builders/AlleyAccentBuilder';
 
 /** 靜止時窗內剪影鎖定之最溫馨定格時間（防雷 1） */
 const COZY_IDLE_ANIM_TIME = 0.8;
 /** 晴天無互動後進入 0fps 停幀之等待秒數（防雷 1） */
 const IDLE_SLEEP_SECONDS = 3.0;
-
-interface ReplayJob {
-  shopIds: string[];
-  triggersAt: number[];
-  triggered: boolean[];
-  elapsed: number;
-  duration: number;
-  restoreStringLights: boolean;
-  occupiedSlots: number[];
-  resolve: () => void;
-}
 
 export class StreetRenderer implements StreetEngineController {
   private readonly canvas: HTMLCanvasElement;
@@ -70,6 +71,8 @@ export class StreetRenderer implements StreetEngineController {
   private readonly atmosphere = createAtmosphereUniforms();
   private readonly sharedUniforms: SharedSceneUniforms;
   private readonly edgeMaterial: THREE.ShaderMaterial;
+  private readonly batchMaterial: THREE.ShaderMaterial;
+  private readonly breezeEdgeMaterial: THREE.ShaderMaterial;
   private readonly groundMaterial: THREE.ShaderMaterial;
   private readonly groundMesh: THREE.Mesh;
   private readonly meshCtx: MeshHelperContext;
@@ -95,9 +98,18 @@ export class StreetRenderer implements StreetEngineController {
   private readonly stringLights: StreetStringLightsHandle;
   private readonly visitors: StreetVisitorsHandle;
   private readonly rainSystem: RainSystem;
+  private readonly seasonalParticles: SeasonalParticles;
+  private readonly alleyAccent: AlleyAccentHandle;
+
+  // 拆出之互動、重播與投影輔助器
+  private readonly picker: StreetPicker;
+  private readonly replayController = new StreetReplayController();
+  private readonly tempVec3 = new THREE.Vector3();
 
   // 狀態變數
   private locale: EngineLocale;
+  private themeId: NormalizedThemeId;
+  private streetId: EngineStreetId;
   private timeOfDay: number;
   private isRaining: boolean;
   private stretchFlags: StretchFlags;
@@ -105,7 +117,6 @@ export class StreetRenderer implements StreetEngineController {
   private hasInitializedCameraCenter = false;
   private latestAllOpen = false;
   private latestOccupiedSlots: number[] = [];
-  private replayJob: ReplayJob | null = null;
 
   // 時間與防雷 1（0fps 停幀 ＋ 微雨鎖 30fps 控制）
   private animTimeUniform = { value: COZY_IDLE_ANIM_TIME };
@@ -123,16 +134,6 @@ export class StreetRenderer implements StreetEngineController {
   private lastDrawCalls = 0;
   private disposed = false;
 
-  // 指標拖曳與 Raycaster 點擊
-  private isPointerDown = false;
-  private pointerId: number | null = null;
-  private pointerDownX = 0;
-  private pointerDownY = 0;
-  private lastPointerX = 0;
-  private readonly raycaster = new THREE.Raycaster();
-  private readonly pointerNdc = new THREE.Vector2();
-  private readonly tempVec3 = new THREE.Vector3();
-
   // 回呼集合
   private readonly statsListeners = new Set<(stats: EngineStats) => void>();
   private readonly sceneAnchorListeners = new Set<(payload: StreetAnchorsPayload) => void>();
@@ -149,6 +150,8 @@ export class StreetRenderer implements StreetEngineController {
   constructor(options: StreetEngineOptions) {
     this.canvas = options.canvas;
     this.locale = options.initialLocale ?? 'zh-TW';
+    this.themeId = normalizeThemeId(options.initialThemeId ?? options.initialSnapshot?.themeId);
+    this.streetId = options.initialStreetId ?? options.initialSnapshot?.streetId ?? 'main';
     this.timeOfDay = options.initialTimeOfDay ?? 14.5;
     this.isRaining = options.initialRaining ?? false;
     this.stretchFlags = {
@@ -169,7 +172,7 @@ export class StreetRenderer implements StreetEngineController {
     this.scene = new THREE.Scene();
 
     // 2. 初始化大氣色票與共用 Shader Uniforms
-    evaluateAtmosphere(this.timeOfDay, this.isRaining, this.atmosphere);
+    evaluateAtmosphere(this.timeOfDay, this.isRaining, this.atmosphere, this.themeId, this.streetId);
 
     this.sharedUniforms = {
       uSunDir: { value: this.atmosphere.sunDir.clone() },
@@ -206,15 +209,26 @@ export class StreetRenderer implements StreetEngineController {
     this.groundMesh.renderOrder = 0;
     this.scene.add(this.groundMesh);
 
-    // 5. 共用 28° 靜態微抖動墨線材質與 ObjectID 發號器
+    // 5. 共用 28° 靜態微抖動墨線、共用頂點色批次材質與微風墨線材質
     this.edgeMaterial = createEdgeJitterMaterial({
       inkColorUniform: this.sharedUniforms.uInkColor,
+    });
+    this.batchMaterial = createToonPaperMaterial(this.sharedUniforms, {
+      useVertexColor: true,
+    });
+    this.breezeEdgeMaterial = createEdgeJitterMaterial({
+      inkColorUniform: this.sharedUniforms.uInkColor,
+      breezeEnabledUniform: this.sharedUniforms.uBreezeEnabled,
+      breezeTimeUniform: this.sharedUniforms.uBreezeTime,
+      breezeAmp: 0.018,
     });
 
     let objectIdCounter = 1;
     this.meshCtx = {
       sharedUniforms: this.sharedUniforms,
       edgeMaterial: this.edgeMaterial,
+      batchMaterial: this.batchMaterial,
+      breezeEdgeMaterial: this.breezeEdgeMaterial,
       nextObjectId: () => objectIdCounter++,
     };
 
@@ -249,7 +263,41 @@ export class StreetRenderer implements StreetEngineController {
     this.rainSystem.setEnabled(this.isRaining);
     this.scene.add(this.rainSystem.mesh);
 
-    // 8. 綁定事件與初始街道快照
+    this.seasonalParticles = new SeasonalParticles();
+    this.seasonalParticles.setTheme(this.themeId);
+    this.scene.add(this.seasonalParticles.mesh);
+
+    this.alleyAccent = buildAlleyAccent(this.meshCtx);
+    this.alleyAccent.setVisible(this.streetId === 'alley');
+    this.scene.add(this.alleyAccent.group);
+
+    this.streetScenery.setTheme(this.themeId);
+
+    // 8. 初始化 3D 拾取與拖曳互動控制器
+    this.picker = new StreetPicker({
+      canvas: this.canvas,
+      isoCamera: this.isoCamera,
+      getShopsBySlot: () => this.shopsBySlot,
+      vacantLots: this.vacantLots,
+      publicProps: this.publicProps,
+      animals: this.animals,
+      bulletinBoard: this.bulletinBoard,
+      onWake: () => this.wake(IDLE_SLEEP_SECONDS),
+      onAnimalTap: (evt) => {
+        for (const cb of this.animalTapListeners) cb(evt);
+      },
+      onShopTap: (evt) => {
+        for (const cb of this.shopTapListeners) cb(evt);
+      },
+      onVacantSlotTap: (evt) => {
+        for (const cb of this.vacantTapListeners) cb(evt);
+      },
+      onBulletinTap: () => {
+        for (const cb of this.bulletinTapListeners) cb();
+      },
+    });
+
+    // 9. 綁定事件與初始街道快照
     this.bindEvents();
     this.resize(true);
     this.syncAtmosphereUniforms();
@@ -263,11 +311,21 @@ export class StreetRenderer implements StreetEngineController {
 
   // ==================== 資料驅動公開 API ====================
 
-  public syncStreet(snapshot: EngineStreetSnapshot): void {
+  public syncStreet(snapshot: EngineStreetSnapshotInput): void {
     if (this.disposed) return;
 
     if (snapshot.locale !== this.locale) {
       this.setLocale(snapshot.locale);
+    }
+
+    const nextTheme = normalizeThemeId(snapshot.themeId);
+    if (nextTheme !== this.themeId) {
+      this.setTheme(nextTheme);
+    }
+
+    const nextStreet: EngineStreetId = snapshot.streetId === 'alley' ? 'alley' : 'main';
+    if (nextStreet !== this.streetId) {
+      this.setStreetId(nextStreet);
     }
 
     const occupiedSlots: number[] = [];
@@ -301,7 +359,7 @@ export class StreetRenderer implements StreetEngineController {
       lot.setVisible(false);
       const nextShop = slotState.shop;
 
-      // 若原型、等級、色票或店鋪 ID 變更則重建幾何（極快，單店僅 2 Draw Calls）
+      // 若原型、等級、色票或店鋪 ID 變更則重建幾何
       const needsRebuild =
         !existing ||
         existing.id !== nextShop.id ||
@@ -325,7 +383,7 @@ export class StreetRenderer implements StreetEngineController {
         if (handle.displayName !== nextShop.name) {
           handle.setSignboardText(nextShop.name);
         }
-        if (handle.isOpen !== nextShop.isOpen && !this.replayJob) {
+        if (handle.isOpen !== nextShop.isOpen && !this.replayController.isActive()) {
           handle.setOpen(nextShop.isOpen, false);
         }
         handle.setHasTodayMemo(nextShop.hasTodayMemo);
@@ -350,15 +408,15 @@ export class StreetRenderer implements StreetEngineController {
     this.latestAllOpen = snapshot.allScheduledOpenToday;
     this.latestOccupiedSlots = occupiedSlots;
 
-    if (!this.replayJob) {
+    if (!this.replayController.isActive()) {
       this.stringLights.setActive(snapshot.allScheduledOpenToday, occupiedSlots);
     }
     this.visitors.syncTargets(lv3OpenXs);
 
     // 首次同步街道時自動將相機精準置中於已建店鋪幾何中心
     if (!this.hasInitializedCameraCenter && occupiedSlots.length > 0) {
-      const center = this.computeOccupiedCenterX();
-      this.isoCamera.snapToX(center);
+      const { centerX } = computeOccupiedBounds(this.latestOccupiedSlots);
+      this.isoCamera.snapToX(centerX);
       this.hasInitializedCameraCenter = true;
     }
 
@@ -374,6 +432,32 @@ export class StreetRenderer implements StreetEngineController {
       lot.setLocale(locale);
     }
     this.wake(0.5);
+  }
+
+  public setTheme(themeId: EngineThemeId): void {
+    if (this.disposed) return;
+    const normalized = normalizeThemeId(themeId);
+    if (this.themeId === normalized) return;
+    this.themeId = normalized;
+    this.streetScenery.setTheme(normalized);
+    this.seasonalParticles.setTheme(normalized);
+    this.syncAtmosphereUniforms();
+    if (this.seasonalParticles.isActive()) {
+      this.rainEcoDelay = 0;
+      this.wake(0.2);
+    } else {
+      this.wake(IDLE_SLEEP_SECONDS);
+    }
+  }
+
+  public setStreetId(streetId: EngineStreetId): void {
+    if (this.disposed) return;
+    if (this.streetId === streetId) return;
+    this.streetId = streetId;
+    this.alleyAccent.setVisible(streetId === 'alley');
+    this.hasInitializedCameraCenter = false;
+    this.syncAtmosphereUniforms();
+    this.wake(IDLE_SLEEP_SECONDS);
   }
 
   public setTimeOfDay(hour: number): void {
@@ -453,43 +537,15 @@ export class StreetRenderer implements StreetEngineController {
 
   public playTodayReplay(): Promise<void> {
     if (this.disposed) return Promise.resolve();
-    if (this.replayJob) {
-      this.replayJob.resolve();
-      this.replayJob = null;
-    }
-
-    const openShops = Array.from(this.shopsBySlot.values())
-      .filter((s) => s.isOpen)
-      .sort((a, b) => a.slotIndex - b.slotIndex);
-
-    if (openShops.length === 0) {
-      return Promise.resolve();
-    }
-
-    // 先暫時熄燈與隱藏串燈，接著在 3 秒內逐店依序重演 0.8s 點燈劇場
-    for (const shop of openShops) {
-      shop.setOpen(false, true);
-    }
-    this.stringLights.setActive(false, this.latestOccupiedSlots);
-
-    // 將鏡頭溫柔對中今日營業街區
-    this.isoCamera.focusX(this.computeOccupiedCenterX());
-
-    const stepInterval = openShops.length === 1 ? 0.35 : Math.min(0.62, 1.85 / openShops.length);
-    const triggersAt = openShops.map((_, idx) => 0.18 + idx * stepInterval);
-
-    return new Promise<void>((resolve) => {
-      this.replayJob = {
-        shopIds: openShops.map((s) => s.id),
-        triggersAt,
-        triggered: openShops.map(() => false),
-        elapsed: 0,
-        duration: 3.0,
-        restoreStringLights: this.latestAllOpen,
-        occupiedSlots: [...this.latestOccupiedSlots],
-        resolve,
-      };
-      this.wake(3.5);
+    const { centerX } = computeOccupiedBounds(this.latestOccupiedSlots);
+    return this.replayController.play({
+      shopsBySlot: this.shopsBySlot,
+      stringLights: this.stringLights,
+      isoCamera: this.isoCamera,
+      occupiedCenterX: centerX,
+      allOpen: this.latestAllOpen,
+      occupiedSlots: this.latestOccupiedSlots,
+      onWake: (holdSeconds) => this.wake(holdSeconds),
     });
   }
 
@@ -500,71 +556,29 @@ export class StreetRenderer implements StreetEngineController {
   ): string {
     if (this.disposed) return '';
 
-    const w = Math.max(64, Math.min(2048, Math.round(width)));
-    const h = Math.max(64, Math.min(2048, Math.round(height)));
-
-    const prevTime = this.timeOfDay;
-    const prevRain = this.isRaining;
-    const useTime = options?.timeOfDay ?? prevTime;
-    const useRain = options?.isRaining ?? prevRain;
-    const atmosphereChanged = useTime !== prevTime || useRain !== prevRain;
-
-    let outTarget: THREE.WebGLRenderTarget | null = null;
-    try {
-      if (atmosphereChanged) {
-        this.timeOfDay = useTime;
-        this.isRaining = useRain;
-        this.rainSystem.setEnabled(useRain);
+    return captureStreetSnapshot({
+      width,
+      height,
+      options,
+      renderer: this.renderer,
+      scene: this.scene,
+      isoCamera: this.isoCamera,
+      outlinePipeline: this.outlinePipeline,
+      currentTimeOfDay: this.timeOfDay,
+      currentRaining: this.isRaining,
+      currentCssW: this.currentCssW,
+      currentCssH: this.currentCssH,
+      currentDpr: this.currentDpr,
+      bounds: computeOccupiedBounds(this.latestOccupiedSlots),
+      getPaperColor: () => this.atmosphere.paperColor,
+      applyAtmosphere: (timeOfDay, isRaining) => {
+        this.timeOfDay = timeOfDay;
+        this.isRaining = isRaining;
+        this.rainSystem.setEnabled(isRaining);
         this.syncAtmosphereUniforms();
-      }
-
-      const { centerX, spanX } = this.computeOccupiedBounds();
-      const snapCam = this.isoCamera.buildSnapshotCamera(
-        w,
-        h,
-        centerX,
-        spanX,
-        options?.preset ?? 'overview'
-      );
-
-      outTarget = new THREE.WebGLRenderTarget(w, h, {
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-        format: THREE.RGBAFormat,
-      });
-
-      this.outlinePipeline.setSize(w, h, 1);
-      this.outlinePipeline.render(this.renderer, this.scene, snapCam, this.atmosphere.paperColor, outTarget);
-
-      const pixels = new Uint8Array(w * h * 4);
-      this.renderer.readRenderTargetPixels(outTarget, 0, 0, w, h, pixels);
-
-      const snapCanvas = document.createElement('canvas');
-      snapCanvas.width = w;
-      snapCanvas.height = h;
-      const ctx2d = snapCanvas.getContext('2d');
-      if (!ctx2d) return '';
-
-      const imgData = ctx2d.createImageData(w, h);
-      const rowStride = w * 4;
-      for (let y = 0; y < h; y++) {
-        const srcRow = (h - 1 - y) * rowStride;
-        const dstRow = y * rowStride;
-        imgData.data.set(pixels.subarray(srcRow, srcRow + rowStride), dstRow);
-      }
-      ctx2d.putImageData(imgData, 0, 0);
-      return snapCanvas.toDataURL('image/png');
-    } finally {
-      outTarget?.dispose();
-      if (atmosphereChanged) {
-        this.timeOfDay = prevTime;
-        this.isRaining = prevRain;
-        this.rainSystem.setEnabled(prevRain);
-        this.syncAtmosphereUniforms();
-      }
-      this.outlinePipeline.setSize(this.currentCssW, this.currentCssH, this.currentDpr);
-      this.renderOnce();
-    }
+      },
+      restoreAndRender: () => this.renderOnce(),
+    });
   }
 
   // ==================== 事件訂閱 ====================
@@ -583,7 +597,7 @@ export class StreetRenderer implements StreetEngineController {
 
   public onSceneAnchors(cb: (payload: StreetAnchorsPayload) => void): () => void {
     this.sceneAnchorListeners.add(cb);
-    cb(this.computeSceneAnchors());
+    cb(this.buildSceneAnchors());
     return () => {
       this.sceneAnchorListeners.delete(cb);
     };
@@ -644,11 +658,7 @@ export class StreetRenderer implements StreetEngineController {
     this.disposed = true;
     this.stopLoop();
     this.unbindEvents();
-
-    if (this.replayJob) {
-      this.replayJob.resolve();
-      this.replayJob = null;
-    }
+    this.replayController.cancel();
 
     for (const shop of this.shopsBySlot.values()) shop.dispose();
     this.shopsBySlot.clear();
@@ -662,10 +672,14 @@ export class StreetRenderer implements StreetEngineController {
     this.stringLights.dispose();
     this.visitors.dispose();
     this.rainSystem.dispose();
+    this.seasonalParticles.dispose();
+    this.alleyAccent.dispose();
 
     this.groundMesh.geometry.dispose();
     this.groundMaterial.dispose();
     this.edgeMaterial.dispose();
+    this.batchMaterial.dispose();
+    this.breezeEdgeMaterial.dispose();
     this.outlinePipeline.dispose();
     this.renderer.dispose();
 
@@ -679,26 +693,8 @@ export class StreetRenderer implements StreetEngineController {
 
   // ==================== 內部更新與防雷 1 零幀休眠 ====================
 
-  private computeOccupiedBounds(): { centerX: number; spanX: number } {
-    if (this.latestOccupiedSlots.length === 0) {
-      return { centerX: STREET_SLOT_POSITIONS[1][0], spanX: 6.5 };
-    }
-    let minX = Infinity;
-    let maxX = -Infinity;
-    for (const idx of this.latestOccupiedSlots) {
-      const x = STREET_SLOT_POSITIONS[idx][0];
-      minX = Math.min(minX, x);
-      maxX = Math.max(maxX, x);
-    }
-    return { centerX: (minX + maxX) * 0.5, spanX: Math.max(3.2, maxX - minX) };
-  }
-
-  private computeOccupiedCenterX(): number {
-    return this.computeOccupiedBounds().centerX;
-  }
-
   private syncAtmosphereUniforms(): void {
-    evaluateAtmosphere(this.timeOfDay, this.isRaining, this.atmosphere);
+    evaluateAtmosphere(this.timeOfDay, this.isRaining, this.atmosphere, this.themeId, this.streetId);
 
     this.sharedUniforms.uSunDir.value.copy(this.atmosphere.sunDir);
     this.sharedUniforms.uSunTint.value.copy(this.atmosphere.sunTint);
@@ -748,38 +744,6 @@ export class StreetRenderer implements StreetEngineController {
     }
   }
 
-  private updateReplayJob(dt: number): boolean {
-    const job = this.replayJob;
-    if (!job) return false;
-
-    job.elapsed += dt;
-    let allTriggered = true;
-    for (let i = 0; i < job.shopIds.length; i++) {
-      if (!job.triggered[i]) {
-        if (job.elapsed >= job.triggersAt[i]) {
-          job.triggered[i] = true;
-          const shop = this.shopsById.get(job.shopIds[i]);
-          shop?.setOpen(true, false);
-        } else {
-          allTriggered = false;
-        }
-      }
-    }
-
-    if (allTriggered && job.restoreStringLights) {
-      this.stringLights.setActive(true, job.occupiedSlots);
-      job.restoreStringLights = false;
-    }
-
-    if (job.elapsed >= job.duration) {
-      const done = job.resolve;
-      this.replayJob = null;
-      done();
-      return false;
-    }
-    return true;
-  }
-
   private tick = (nowMs: number): void => {
     this.rafId = null;
     if (this.disposed) return;
@@ -787,10 +751,14 @@ export class StreetRenderer implements StreetEngineController {
     const rawDt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
 
-    // 省電紅線：微雨開啟且非拖曳／非過渡互動時，穩定節流鎖定 30fps
-    const rainEcoMode =
-      this.isRaining && !this.isPointerDown && !this.replayJob && this.rainEcoDelay <= 0;
-    if (rainEcoMode && nowMs - this.lastRenderMs < 32.0) {
+    // 省電紅線：微雨或季節粒子開啟且非拖曳／非過渡互動時，穩定節流鎖定 30fps
+    const continuousParticleMode = this.isRaining || this.seasonalParticles.isActive();
+    const ecoThrottleMode =
+      continuousParticleMode &&
+      !this.picker.isDragging() &&
+      !this.replayController.isActive() &&
+      this.rainEcoDelay <= 0;
+    if (ecoThrottleMode && nowMs - this.lastRenderMs < 32.0) {
       this.rafId = requestAnimationFrame(this.tick);
       return;
     }
@@ -798,7 +766,7 @@ export class StreetRenderer implements StreetEngineController {
     const dt = Math.min(0.066, Math.max(0.001, (nowMs - this.lastRenderMs) / 1000));
     this.lastRenderMs = nowMs;
 
-    const replayActive = this.updateReplayJob(dt);
+    const replayActive = this.replayController.update(dt, this.shopsById, this.stringLights);
 
     // 推進活躍動畫時間（防雷 1：靜止休眠後完全停止）
     this.animTime += dt;
@@ -812,6 +780,7 @@ export class StreetRenderer implements StreetEngineController {
     } else {
       this.rainSystem.update(dt, false);
     }
+    this.seasonalParticles.update(dt);
 
     const cameraMoving = this.isoCamera.update(dt);
 
@@ -836,6 +805,7 @@ export class StreetRenderer implements StreetEngineController {
       : THREE.MathUtils.smoothstep(this.timeOfDay, 17.5, 18.0);
     const propsRes = this.publicProps.update(dt, lampGlow, this.atmosphere.nightFactor, openShopXs);
     this.streetScenery.setNightLampGlow(lampGlow);
+    this.alleyAccent.setLampGlow(lampGlow);
     const animalsAnimating = this.animals.update(dt, this.animTime, this.timeOfDay, this.isRaining);
 
     const activeLampGlow = propsRes.lampActive ? lampGlow : 0;
@@ -868,7 +838,7 @@ export class StreetRenderer implements StreetEngineController {
     }
 
     const interactiveAnimating =
-      this.isPointerDown ||
+      this.picker.isDragging() ||
       cameraMoving ||
       anyShopAnimating ||
       propsRes.catAnimating ||
@@ -890,7 +860,7 @@ export class StreetRenderer implements StreetEngineController {
       this.idleHoldTimer = Math.max(0, this.idleHoldTimer - rawDt);
     }
 
-    if (this.isRaining || this.idleHoldTimer > 0) {
+    if (continuousParticleMode || this.idleHoldTimer > 0) {
       this.rafId = requestAnimationFrame(this.tick);
       return;
     }
@@ -918,71 +888,22 @@ export class StreetRenderer implements StreetEngineController {
     );
   }
 
-  private computeSceneAnchors(): StreetAnchorsPayload {
-    const shops: ShopAnchor[] = [];
-    const vacantSlots: VacantSlotAnchor[] = [];
-
-    for (let i = 0; i < 6; i++) {
-      const shop = this.shopsBySlot.get(i);
-      if (shop) {
-        shop.getAnchorWorldPosition(this.tempVec3);
-        const proj = this.isoCamera.projectWorldToScreen(this.tempVec3);
-        shops.push({
-          id: shop.id,
-          slotIndex: i,
-          archetype: shop.archetype,
-          level: shop.level,
-          displayName: shop.displayName,
-          signboardText: shop.signboardText,
-          emoji: ARCHETYPE_EMOJI[shop.archetype],
-          isOpen: shop.isOpen,
-          dailyStatus: shop.dailyStatus,
-          hasTodayMemo: shop.hasTodayMemo,
-          totalLights: shop.totalLights,
-          x: proj.x,
-          y: proj.y,
-          visible: proj.visible,
-        });
-      } else {
-        const lot = this.vacantLots[i];
-        lot.getAnchorWorldPosition(this.tempVec3);
-        const proj = this.isoCamera.projectWorldToScreen(this.tempVec3);
-        const st = this.slotStatuses[i];
-        vacantSlots.push({
-          slotIndex: i,
-          status: st === 'for_rent_locked' ? 'for_rent_locked' : 'vacant',
-          x: proj.x,
-          y: proj.y,
-          visible: proj.visible,
-        });
-      }
-    }
-
-    this.bulletinBoard.getWorldPosition(this.tempVec3);
-    const boardProj = this.isoCamera.projectWorldToScreen(this.tempVec3);
-
-    // 橘貓回音信封定位：若橘貓已解鎖顯示在貓頭頂旁；若橘貓尚未解鎖則優雅落在街角公佈欄旁
-    let catEchoProj = boardProj;
-    if (this.publicProps.cat.group.visible) {
-      this.publicProps.cat.getHeadWorldPosition(this.tempVec3);
-      this.tempVec3.y += 0.24;
-      catEchoProj = this.isoCamera.projectWorldToScreen(this.tempVec3);
-    }
-
-    return {
-      shops,
-      vacantSlots,
-      bulletinBoard: boardProj,
-      catEcho: {
-        ...catEchoProj,
-        active: this.hasActiveEcho,
-      },
-    };
+  private buildSceneAnchors(): StreetAnchorsPayload {
+    return computeSceneAnchors({
+      shopsBySlot: this.shopsBySlot,
+      vacantLots: this.vacantLots,
+      slotStatuses: this.slotStatuses,
+      bulletinBoard: this.bulletinBoard,
+      publicProps: this.publicProps,
+      isoCamera: this.isoCamera,
+      hasActiveEcho: this.hasActiveEcho,
+      tempVec3: this.tempVec3,
+    });
   }
 
   private emitAllAnchors(): void {
     if (this.sceneAnchorListeners.size === 0) return;
-    const payload = this.computeSceneAnchors();
+    const payload = this.buildSceneAnchors();
     for (const cb of this.sceneAnchorListeners) {
       cb(payload);
     }
@@ -999,130 +920,6 @@ export class StreetRenderer implements StreetEngineController {
     }
   }
 
-  // ==================== 指標拖曳與 3D 點擊互動 ====================
-
-  private onPointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
-    this.isPointerDown = true;
-    this.pointerId = e.pointerId;
-    this.pointerDownX = e.clientX;
-    this.pointerDownY = e.clientY;
-    this.lastPointerX = e.clientX;
-    try {
-      this.canvas.setPointerCapture(e.pointerId);
-    } catch {
-      // ignore
-    }
-    this.wake(IDLE_SLEEP_SECONDS);
-  };
-
-  private onPointerMove = (e: PointerEvent): void => {
-    if (!this.isPointerDown || e.pointerId !== this.pointerId) return;
-    const dx = e.clientX - this.lastPointerX;
-    this.lastPointerX = e.clientX;
-    if (Math.abs(dx) > 0.25) {
-      this.isoCamera.panByPixels(dx);
-      this.wake(IDLE_SLEEP_SECONDS);
-    }
-  };
-
-  private onPointerUp = (e: PointerEvent): void => {
-    if (!this.isPointerDown || e.pointerId !== this.pointerId) return;
-    this.isPointerDown = false;
-    this.pointerId = null;
-
-    const totalMove = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
-    if (totalMove < 10) {
-      this.handleSceneTap(e.clientX, e.clientY);
-    }
-    this.wake(IDLE_SLEEP_SECONDS);
-  };
-
-  private handleSceneTap(clientX: number, clientY: number): void {
-    const rect = this.canvas.getBoundingClientRect();
-    const x = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-    const y = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
-    this.pointerNdc.set(x, y);
-    this.raycaster.setFromCamera(this.pointerNdc, this.isoCamera.camera);
-
-    // 1. 優先檢測橘貓（點擊輕跳冒愛心）
-    if (this.publicProps.cat.group.visible) {
-      const catHits = this.raycaster.intersectObject(this.publicProps.cat.hitMesh, false);
-      if (catHits.length > 0) {
-        this.publicProps.cat.triggerHop();
-        this.publicProps.cat.getHeadWorldPosition(this.tempVec3);
-        const screen = this.isoCamera.projectWorldToScreen(this.tempVec3);
-        const animalEvent: AnimalTapEvent = {
-          kind: 'cat',
-          x: screen.x,
-          y: screen.y,
-          timestamp: performance.now(),
-        };
-        for (const cb of this.animalTapListeners) cb(animalEvent);
-        this.wake(IDLE_SLEEP_SECONDS);
-        return;
-      }
-    }
-
-    // 1b. 檢測小柴犬、三花貓與白天小麻雀（點擊蹦跳冒愛心或小音符）
-    for (const entry of this.animals.hitEntries) {
-      if (!entry.hitMesh.parent?.visible || !entry.hitMesh.parent.parent?.visible) continue;
-      const hits = this.raycaster.intersectObject(entry.hitMesh, false);
-      if (hits.length > 0) {
-        entry.triggerReact();
-        entry.getHeadWorldPosition(this.tempVec3);
-        const screen = this.isoCamera.projectWorldToScreen(this.tempVec3);
-        const animalEvent: AnimalTapEvent = {
-          kind: entry.kind,
-          x: screen.x,
-          y: screen.y,
-          timestamp: performance.now(),
-        };
-        for (const cb of this.animalTapListeners) cb(animalEvent);
-        this.wake(IDLE_SLEEP_SECONDS);
-        return;
-      }
-    }
-
-    // 2. 檢測 3D 店鋪點擊
-    const shopHitMeshes = Array.from(this.shopsBySlot.values()).map((s) => s.hitMesh);
-    if (shopHitMeshes.length > 0) {
-      const shopHits = this.raycaster.intersectObjects(shopHitMeshes, false);
-      if (shopHits.length > 0) {
-        const { shopId, slotIndex } = shopHits[0].object.userData;
-        if (typeof shopId === 'string' && typeof slotIndex === 'number') {
-          const evt: ShopTapEvent = { shopId, slotIndex, x: clientX - rect.left, y: clientY - rect.top };
-          for (const cb of this.shopTapListeners) cb(evt);
-        }
-        return;
-      }
-    }
-
-    // 3. 檢測木質招租空地點擊
-    const visibleLots = this.vacantLots.filter((l) => l.group.visible).map((l) => l.hitMesh);
-    if (visibleLots.length > 0) {
-      const lotHits = this.raycaster.intersectObjects(visibleLots, false);
-      if (lotHits.length > 0) {
-        const { vacantSlotIndex } = lotHits[0].object.userData;
-        if (typeof vacantSlotIndex === 'number') {
-          const evt: VacantSlotTapEvent = {
-            slotIndex: vacantSlotIndex,
-            x: clientX - rect.left,
-            y: clientY - rect.top,
-          };
-          for (const cb of this.vacantTapListeners) cb(evt);
-        }
-        return;
-      }
-    }
-
-    // 4. 檢測街角公佈欄點擊
-    const boardHits = this.raycaster.intersectObject(this.bulletinBoard.hitMesh, false);
-    if (boardHits.length > 0) {
-      for (const cb of this.bulletinTapListeners) cb();
-    }
-  }
-
   private onWindowResize = (): void => {
     this.resize(false);
   };
@@ -1130,17 +927,13 @@ export class StreetRenderer implements StreetEngineController {
   private onVisibilityChange = (): void => {
     if (document.hidden) {
       this.stopLoop();
-    } else if (!this.isIdle || this.isRaining) {
+    } else if (!this.isIdle || this.isRaining || this.seasonalParticles.isActive()) {
       this.wake(IDLE_SLEEP_SECONDS);
     }
   };
 
   private bindEvents(): void {
-    this.canvas.style.touchAction = 'none';
-    this.canvas.addEventListener('pointerdown', this.onPointerDown);
-    window.addEventListener('pointermove', this.onPointerMove);
-    window.addEventListener('pointerup', this.onPointerUp);
-    window.addEventListener('pointercancel', this.onPointerUp);
+    this.picker.bind();
     window.addEventListener('resize', this.onWindowResize);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
 
@@ -1151,10 +944,7 @@ export class StreetRenderer implements StreetEngineController {
   }
 
   private unbindEvents(): void {
-    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
-    window.removeEventListener('pointermove', this.onPointerMove);
-    window.removeEventListener('pointerup', this.onPointerUp);
-    window.removeEventListener('pointercancel', this.onPointerUp);
+    this.picker.unbind();
     window.removeEventListener('resize', this.onWindowResize);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     if (this.resizeObserver) {

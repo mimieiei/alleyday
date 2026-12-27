@@ -24,7 +24,14 @@ import {
   type UpdateShopInput,
 } from '../domain/types';
 
-const ARCHETYPE_LIST: ArchetypeId[] = ['coffee', 'diner', 'bookstore', 'botanical'];
+const ARCHETYPE_LIST: ArchetypeId[] = [
+  'coffee',
+  'diner',
+  'bookstore',
+  'botanical',
+  'record',
+  'florist',
+];
 const PALETTE_LIST: PaletteVariantId[] = ['classic', 'cream', 'brick', 'sage', 'amber', 'slate'];
 const NEXT_SHOP_LEVEL: Record<ShopLevel, ShopLevel | null> = {
   1: 2,

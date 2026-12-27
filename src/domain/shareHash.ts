@@ -4,6 +4,7 @@ import {
   computeUnlockedProps,
   formatLocalDate,
   isRecord,
+  normalizeStreetId,
   sanitizeShopName,
   sanitizeStreetName,
   shiftLocalDate,
@@ -32,6 +33,8 @@ const ARCHETYPE_TO_CODE: Record<ArchetypeId, CompactShareArchetypeCode> = {
   diner: 'd',
   bookstore: 'b',
   botanical: 'p',
+  record: 'r',
+  florist: 'f',
 };
 
 const CODE_TO_ARCHETYPE: Record<string, ArchetypeId> = {
@@ -39,6 +42,8 @@ const CODE_TO_ARCHETYPE: Record<string, ArchetypeId> = {
   d: 'diner',
   b: 'bookstore',
   p: 'botanical',
+  r: 'record',
+  f: 'florist',
 };
 
 const PALETTE_TO_CODE: Record<PaletteVariantId, CompactSharePaletteCode> = {
@@ -173,6 +178,7 @@ export function createDemoStreetState(
   const shops: HabitShop[] = [
     {
       id: shopCoffeeId,
+      streetId: 'main',
       slotIndex: 0,
       archetype: 'coffee',
       name: copy.coffeeName,
@@ -188,6 +194,7 @@ export function createDemoStreetState(
     },
     {
       id: shopDinerId,
+      streetId: 'main',
       slotIndex: 1,
       archetype: 'diner',
       name: copy.dinerName,
@@ -203,6 +210,7 @@ export function createDemoStreetState(
     },
     {
       id: shopBookId,
+      streetId: 'main',
       slotIndex: 2,
       archetype: 'bookstore',
       name: copy.bookstoreName,
@@ -337,8 +345,9 @@ export function createDemoStreetState(
   return {
     schemaVersion: SCHEMA_VERSION,
     streetName: copy.streetName,
+    activeStreetId: 'main',
     activeStreetIndex: 0,
-    themeId: 'taipei_daily',
+    themeId: 'taipei-daily',
     weatherOverride: 'auto',
     shops,
     checkins,
@@ -346,6 +355,7 @@ export function createDemoStreetState(
     totalStreetLights,
     unlockedProps: computeUnlockedProps(totalStreetLights),
     lastEchoDate: null,
+    lastNeighborVisitDate: null,
     lastSeasonPreviewAt: null,
     createdAt: nowMs - 34 * dayMs,
     updatedAt: nowMs,
@@ -361,8 +371,11 @@ export function encodeStreetShareHash(
   state: StreetState,
   options?: { timeOfDay?: number; isRaining?: boolean }
 ): string {
-  const activeShops = state.shops
-    .filter((s) => s.deletedAt === null)
+  const activeStreetId = normalizeStreetId(state.activeStreetId);
+  const streetShops = state.shops.filter(
+    (s) => s.deletedAt === null && normalizeStreetId(s.streetId) === activeStreetId
+  );
+  const activeShops = (streetShops.length > 0 ? streetShops : state.shops.filter((s) => s.deletedAt === null))
     .sort((a, b) => a.slotIndex - b.slotIndex)
     .slice(0, MAX_STREET_SLOTS);
 
@@ -520,6 +533,7 @@ export function decodeStreetShareHash(
 
       shops.push({
         id: shopId,
+        streetId: 'main',
         slotIndex,
         archetype,
         name,
@@ -561,8 +575,9 @@ export function decodeStreetShareHash(
         typeof parsed.s === 'string' ? parsed.s : getDefaultStreetName(locale),
         getDefaultStreetName(locale)
       ),
+      activeStreetId: 'main',
       activeStreetIndex: 0,
-      themeId: 'taipei_daily',
+      themeId: 'taipei-daily',
       weatherOverride: isRaining ? 'drizzle' : 'auto',
       shops,
       checkins,
@@ -571,6 +586,7 @@ export function decodeStreetShareHash(
       totalStreetLights,
       unlockedProps: computeUnlockedProps(totalStreetLights),
       lastEchoDate: null,
+      lastNeighborVisitDate: null,
       lastSeasonPreviewAt: null,
       createdAt: nowMs,
       updatedAt: nowMs,

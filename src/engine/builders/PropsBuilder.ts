@@ -5,10 +5,15 @@ import {
 } from '../renderer/shaders/toonPaper.glsl';
 import { buildJitterEdges } from '../renderer/shaders/edgeJitter.glsl';
 import { PUBLIC_PROP_POSITIONS } from '../recipes/streetSlots';
+import { StaticBatchBuilder } from './StaticBatchBuilder';
 
 export interface MeshHelperContext {
   sharedUniforms: SharedSceneUniforms;
   edgeMaterial: THREE.ShaderMaterial;
+  /** Shared vertex-color toonPaper material for static batches (owned by StreetRenderer). */
+  batchMaterial?: THREE.ShaderMaterial;
+  /** Shared breeze-animated edge material for awning scallops & noren (owned by StreetRenderer). */
+  breezeEdgeMaterial?: THREE.ShaderMaterial;
   nextObjectId: () => number;
 }
 
@@ -72,6 +77,7 @@ export function addStylizedPart(
 export interface SteamPuffHandle {
   group: THREE.Group;
   update: (activeAmount: number, time: number) => void;
+  dispose: () => void;
 }
 
 export function buildSteamPuffs(
@@ -123,6 +129,10 @@ export function buildSteamPuffs(
         p.mat.opacity = fadeIn * fadeOut * 0.72 * activeAmount;
       }
     },
+    dispose: () => {
+      geo.dispose();
+      for (const p of puffs) p.mat.dispose();
+    },
   };
 }
 
@@ -140,6 +150,7 @@ export interface OrangeCatHandle {
   triggerHop: () => void;
   update: (dt: number) => boolean;
   getHeadWorldPosition: (out: THREE.Vector3) => THREE.Vector3;
+  dispose: () => void;
 }
 
 export function buildOrangeCat(ctx: MeshHelperContext, initiallyWarm: boolean): OrangeCatHandle {
@@ -149,7 +160,10 @@ export function buildOrangeCat(ctx: MeshHelperContext, initiallyWarm: boolean): 
   const bodyPivot = new THREE.Group();
   group.add(bodyPivot);
 
-  const body = addStylizedPart(bodyPivot, new THREE.SphereGeometry(0.145, 10, 8), ctx, {
+  // 批次合併貓身＋斑紋＋胸毛＋雙爪＋貓頭＋雙耳＋五官（原本 15 個獨立 Mesh = 36 Draw Calls → 僅 1 Mesh + 1 Edges = 3 Draw Calls）
+  const bodyBatch = new StaticBatchBuilder();
+
+  bodyBatch.addSphere(0.145, 10, 8, {
     color: '#E89A54',
     objectId: oid,
     position: [0, 0.135, 0],
@@ -157,13 +171,13 @@ export function buildOrangeCat(ctx: MeshHelperContext, initiallyWarm: boolean): 
   });
 
   // 背部兩道焦糖橘虎斑紋
-  addStylizedPart(bodyPivot, new THREE.BoxGeometry(0.18, 0.03, 0.045), ctx, {
+  bodyBatch.addBox(0.18, 0.03, 0.045, {
     color: '#C76F2E',
     objectId: oid,
     position: [0, 0.245, -0.02],
     withEdges: false,
   });
-  addStylizedPart(bodyPivot, new THREE.BoxGeometry(0.16, 0.028, 0.04), ctx, {
+  bodyBatch.addBox(0.16, 0.028, 0.04, {
     color: '#C76F2E',
     objectId: oid,
     position: [0, 0.235, -0.085],
@@ -171,7 +185,7 @@ export function buildOrangeCat(ctx: MeshHelperContext, initiallyWarm: boolean): 
   });
 
   // 奶白圓胸毛＋前小肉球爪 #F7EFE2
-  addStylizedPart(bodyPivot, new THREE.SphereGeometry(0.085, 8, 6), ctx, {
+  bodyBatch.addSphere(0.085, 8, 6, {
     color: '#F7EFE2',
     objectId: oid,
     position: [0, 0.105, 0.11],
@@ -179,7 +193,7 @@ export function buildOrangeCat(ctx: MeshHelperContext, initiallyWarm: boolean): 
     withEdges: false,
   });
   for (const px of [-0.055, 0.055]) {
-    addStylizedPart(bodyPivot, new THREE.SphereGeometry(0.036, 7, 6), ctx, {
+    bodyBatch.addSphere(0.036, 7, 6, {
       color: '#F7EFE2',
       objectId: oid,
       position: [px, 0.036, 0.12],
@@ -187,97 +201,106 @@ export function buildOrangeCat(ctx: MeshHelperContext, initiallyWarm: boolean): 
     });
   }
 
-  // 圓潤寬臉小橘頭
-  const head = new THREE.Group();
-  head.position.set(0, 0.255, 0.105);
-  bodyPivot.add(head);
+  // 圓潤寬臉小橘頭（原 head offset: [0, 0.255, 0.105]）
+  const hy = 0.255;
+  const hz = 0.105;
 
-  addStylizedPart(head, new THREE.SphereGeometry(0.125, 10, 8), ctx, {
+  bodyBatch.addSphere(0.125, 10, 8, {
     color: '#E89A54',
     objectId: oid,
+    position: [0, hy, hz],
     scale: [1.08, 0.92, 0.96],
   });
-  addStylizedPart(head, new THREE.BoxGeometry(0.022, 0.042, 0.015), ctx, {
+  bodyBatch.addBox(0.022, 0.042, 0.015, {
     color: '#C76F2E',
     objectId: oid,
-    position: [0, 0.068, 0.105],
+    position: [0, hy + 0.068, hz + 0.105],
     withEdges: false,
   });
-  addStylizedPart(head, new THREE.ConeGeometry(0.046, 0.085, 4), ctx, {
+  bodyBatch.addCone(0.046, 0.085, 4, {
     color: '#E89A54',
     objectId: oid,
-    position: [-0.075, 0.102, 0.005],
+    position: [-0.075, hy + 0.102, hz + 0.005],
     rotation: [0, Math.PI / 4, 0.22],
   });
-  addStylizedPart(head, new THREE.ConeGeometry(0.046, 0.085, 4), ctx, {
+  bodyBatch.addCone(0.046, 0.085, 4, {
     color: '#E89A54',
     objectId: oid,
-    position: [0.075, 0.102, 0.005],
+    position: [0.075, hy + 0.102, hz + 0.005],
     rotation: [0, Math.PI / 4, -0.22],
   });
-  addStylizedPart(head, new THREE.ConeGeometry(0.024, 0.05, 4), ctx, {
+  bodyBatch.addCone(0.024, 0.05, 4, {
     color: '#F2B2AE',
     objectId: oid,
-    position: [-0.073, 0.098, 0.025],
+    position: [-0.073, hy + 0.098, hz + 0.025],
     rotation: [0, Math.PI / 4, 0.22],
     withEdges: false,
   });
-  addStylizedPart(head, new THREE.ConeGeometry(0.024, 0.05, 4), ctx, {
+  bodyBatch.addCone(0.024, 0.05, 4, {
     color: '#F2B2AE',
     objectId: oid,
-    position: [0.073, 0.098, 0.025],
+    position: [0.073, hy + 0.098, hz + 0.025],
     rotation: [0, Math.PI / 4, -0.22],
     withEdges: false,
   });
 
   // 奶白小嘴套、圓黑豆眼、粉紅小鼻
-  addStylizedPart(head, new THREE.SphereGeometry(0.045, 7, 6), ctx, {
+  bodyBatch.addSphere(0.045, 7, 6, {
     color: '#FAF2E6',
     objectId: oid,
-    position: [0, -0.025, 0.098],
+    position: [0, hy - 0.025, hz + 0.098],
     scale: [1.25, 0.72, 0.65],
     withEdges: false,
   });
-  addStylizedPart(head, new THREE.SphereGeometry(0.017, 6, 6), ctx, {
+  bodyBatch.addSphere(0.017, 6, 6, {
     color: '#2E2925',
     objectId: oid,
-    position: [-0.048, 0.015, 0.108],
+    position: [-0.048, hy + 0.015, hz + 0.108],
     withEdges: false,
   });
-  addStylizedPart(head, new THREE.SphereGeometry(0.017, 6, 6), ctx, {
+  bodyBatch.addSphere(0.017, 6, 6, {
     color: '#2E2925',
     objectId: oid,
-    position: [0.048, 0.015, 0.108],
+    position: [0.048, hy + 0.015, hz + 0.108],
     withEdges: false,
   });
-  addStylizedPart(head, new THREE.SphereGeometry(0.014, 6, 6), ctx, {
+  bodyBatch.addSphere(0.014, 6, 6, {
     color: '#E88B8E',
     objectId: oid,
-    position: [0, -0.012, 0.122],
+    position: [0, hy - 0.012, hz + 0.122],
     withEdges: false,
   });
 
-  // 側邊斜翹小彎尾
+  const bodyBuilt = bodyBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
+  bodyPivot.add(bodyBuilt.group);
+
+  // 側邊斜翹小彎尾（批次合併尾段＋尾尖）
   const tailPivot = new THREE.Group();
   tailPivot.position.set(0.08, 0.11, -0.12);
   bodyPivot.add(tailPivot);
-  addStylizedPart(tailPivot, new THREE.CylinderGeometry(0.024, 0.032, 0.16, 7), ctx, {
+  const tailBatch = new StaticBatchBuilder();
+  tailBatch.addCylinder(0.024, 0.032, 0.16, 7, {
     color: '#DC863D',
     objectId: oid,
     position: [0.075, 0.045, -0.035],
     rotation: [-0.25, 0, -0.95],
   });
-  addStylizedPart(tailPivot, new THREE.SphereGeometry(0.028, 7, 6), ctx, {
+  tailBatch.addSphere(0.028, 7, 6, {
     color: '#F7EFE2',
     objectId: oid,
     position: [0.145, 0.095, -0.05],
     withEdges: false,
   });
+  const tailBuilt = tailBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
+  tailPivot.add(tailBuilt.group);
 
-  const hitMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(0.58, 0.55, 0.58),
-    new THREE.MeshBasicMaterial({ visible: false })
-  );
+  const hitGeo = new THREE.BoxGeometry(0.58, 0.55, 0.58);
+  const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+  const hitMesh = new THREE.Mesh(hitGeo, hitMat);
   hitMesh.position.set(0, 0.22, 0.04);
   hitMesh.userData.isCatHitbox = true;
   group.add(hitMesh);
@@ -303,7 +326,6 @@ export function buildOrangeCat(ctx: MeshHelperContext, initiallyWarm: boolean): 
       bodyPivot.position.y = bounce;
       bodyPivot.scale.set(1, 1, 1);
       tailPivot.rotation.z = Math.sin(progress * Math.PI * 10) * 0.35;
-      body.mesh.scale.set(0.95, 0.88, 1.18);
     } else if (targetWarm) {
       group.rotation.y = 0.28;
       bodyPivot.position.y = 0;
@@ -369,6 +391,12 @@ export function buildOrangeCat(ctx: MeshHelperContext, initiallyWarm: boolean): 
     getHeadWorldPosition: (out: THREE.Vector3) => {
       out.set(0, 0.46, 0.10);
       return group.localToWorld(out);
+    },
+    dispose: () => {
+      bodyBuilt.dispose();
+      tailBuilt.dispose();
+      hitGeo.dispose();
+      hitMat.dispose();
     },
   };
 }

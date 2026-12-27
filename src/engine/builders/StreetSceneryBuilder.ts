@@ -1,10 +1,12 @@
 import * as THREE from 'three';
+import type { NormalizedThemeId } from '../types';
 import { StaticBatchBuilder } from './StaticBatchBuilder';
 import { addStylizedPart, type MeshHelperContext } from './PropsBuilder';
 
 export interface StreetSceneryHandle {
   group: THREE.Group;
   setNightLampGlow: (glow: number) => void;
+  setTheme: (themeId: NormalizedThemeId) => void;
   dispose: () => void;
 }
 
@@ -288,8 +290,76 @@ export function buildStreetScenery(ctx: MeshHelperContext): StreetSceneryHandle 
   batchBollard(batch, ctx.nextObjectId(), -2.42, 4.10);
   batchBikeRackWithBike(batch, ctx.nextObjectId(), 3.85, 4.92);
 
-  const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial);
+  const built = batch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
   group.add(built.group);
+
+  // 季節限定樹冠與候車亭屋頂點綴（各僅 1 靜態批次，預設 'taipei-daily' 全隱藏 0 Draw Call）
+  const sakuraBatch = new StaticBatchBuilder();
+  const autumnBatch = new StaticBatchBuilder();
+  const snowBatch = new StaticBatchBuilder();
+  const oidSeason = ctx.nextObjectId();
+
+  for (const [tx, tz, sc, variant] of treeSpecs) {
+    const sakuraCol = variant % 2 === 0 ? '#F4BCC6' : '#F8D2DA';
+    sakuraBatch.addDodecahedron(0.47 * sc, {
+      color: sakuraCol,
+      objectId: oidSeason,
+      position: [tx, 1.21 * sc, tz],
+      withEdges: false,
+    });
+    sakuraBatch.addDodecahedron(0.30 * sc, {
+      color: '#FCE3E8',
+      objectId: oidSeason,
+      position: [tx + 0.24 * sc, 1.10 * sc, tz + 0.14 * sc],
+      withEdges: false,
+    });
+
+    const autumnCol = variant % 3 === 0 ? '#D4834A' : variant % 3 === 1 ? '#DF9E52' : '#C46848';
+    autumnBatch.addDodecahedron(0.47 * sc, {
+      color: autumnCol,
+      objectId: oidSeason,
+      position: [tx, 1.21 * sc, tz],
+      withEdges: false,
+    });
+    autumnBatch.addDodecahedron(0.30 * sc, {
+      color: '#E8B563',
+      objectId: oidSeason,
+      position: [tx - 0.22 * sc, 1.15 * sc, tz - 0.10 * sc],
+      withEdges: false,
+    });
+
+    snowBatch.addSphere(0.38 * sc, 8, 6, {
+      color: '#F2F6FC',
+      objectId: oidSeason,
+      position: [tx, 1.46 * sc, tz],
+      scale: [1.15, 0.42, 1.15],
+      withEdges: false,
+    });
+  }
+  // 候車亭雪帽
+  snowBatch.addBox(2.22, 0.055, 1.02, {
+    color: '#F2F6FC',
+    objectId: oidSeason,
+    position: [bx, 1.52, bz + 0.02],
+    rotation: [-0.14, 0, 0],
+    withEdges: false,
+  });
+
+  const sakuraBuilt = sakuraBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
+  const autumnBuilt = autumnBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
+  const snowBuilt = snowBatch.build(ctx.sharedUniforms, ctx.edgeMaterial, {
+    sharedMaterial: ctx.batchMaterial,
+  });
+  sakuraBuilt.group.visible = false;
+  autumnBuilt.group.visible = false;
+  snowBuilt.group.visible = false;
+  group.add(sakuraBuilt.group, autumnBuilt.group, snowBuilt.group);
 
   // 對街公車候車亭入夜暖黃頂燈＋柔和暖橘光暈球（夜晚對街溫暖平衡）
   const busLamp = addStylizedPart(group, new THREE.BoxGeometry(1.12, 0.065, 0.16), ctx, {
@@ -321,8 +391,16 @@ export function buildStreetScenery(ctx: MeshHelperContext): StreetSceneryHandle 
       busHaloMat.opacity = g * 0.28;
       busHaloMesh.visible = g > 0.02;
     },
+    setTheme: (themeId: NormalizedThemeId) => {
+      sakuraBuilt.group.visible = themeId === 'sakura-breeze';
+      autumnBuilt.group.visible = themeId === 'autumn-sun';
+      snowBuilt.group.visible = themeId === 'snowy-night';
+    },
     dispose: () => {
       built.dispose();
+      sakuraBuilt.dispose();
+      autumnBuilt.dispose();
+      snowBuilt.dispose();
       busLamp.mesh.geometry.dispose();
       busLamp.material.dispose();
       busHaloMesh.geometry.dispose();

@@ -3,7 +3,17 @@
  * 供 src/domain/**、src/engine/** 與 src/components/** 共同引用。
  */
 
-export type ArchetypeId = 'coffee' | 'diner' | 'bookstore' | 'botanical';
+export type ArchetypeId =
+  | 'coffee'
+  | 'diner'
+  | 'bookstore'
+  | 'botanical'
+  | 'record'
+  | 'florist';
+
+export type ShopArchetype = ArchetypeId;
+
+export type StreetId = 'main' | 'alley';
 
 export type Locale = 'zh-TW' | 'ja' | 'en';
 
@@ -13,7 +23,9 @@ export type PublicPropId = 'lamp' | 'bench' | 'cat' | 'vending';
 
 export type AppMode = 'app' | 'demo' | 'visit';
 
-export type ThemeId = 'taipei_daily' | 'snow_night' | 'sakura_breeze';
+export type ThemeId = 'taipei-daily' | 'sakura-breeze' | 'autumn-sun' | 'snowy-night';
+
+export type PostcardEdition = 'classic' | 'seasonal';
 
 export type WeatherOverride = 'auto' | 'clear' | 'drizzle';
 
@@ -44,7 +56,9 @@ export type ScheduleRule =
 
 export interface HabitShop {
   id: string;
-  /** 單街槽位索引 0..5（預留 Phase 3: 6..11） */
+  /** 所屬街道：'main' 主街 / 'alley' 延伸巷弄 */
+  streetId: StreetId;
+  /** 單街槽位索引 0..5（每街 6 店，雙街合計最高 12 店） */
   slotIndex: number;
   archetype: ArchetypeId;
   /** 完整店名（DOM 膠囊顯示；Lv.3 直式燈箱自動裁切 2–6 全形字） */
@@ -130,9 +144,19 @@ export interface MemoryEcho {
   whenLabel: string;
 }
 
+export interface NeighborVisitEvent {
+  fromShopId: string;
+  toShopId: string;
+  fromShopName: string;
+  toShopName: string;
+  message: string;
+  triggeredAt: string;
+}
+
 export interface StreetState {
   schemaVersion: number;
   streetName: string;
+  activeStreetId: StreetId;
   activeStreetIndex: 0 | 1;
   themeId: ThemeId;
   weatherOverride: WeatherOverride;
@@ -144,6 +168,8 @@ export interface StreetState {
   unlockedProps: PublicPropId[];
   /** 雨夜回音每日最多 1 次之觸發日期（YYYY-MM-DD） */
   lastEchoDate: string | null;
+  /** 鄰居串門子彩蛋每日最多 1 次之觸發日期（YYYY-MM-DD） */
+  lastNeighborVisitDate?: string | null;
   /** Phase 2「60 秒季節情緒試穿」14 天冷卻預埋 */
   lastSeasonPreviewAt: number | null;
   createdAt: number;
@@ -173,6 +199,7 @@ export interface EngineSlotState {
 /** 給 3D 引擎 syncStreet() 使用的完整街道快照 */
 export interface EngineStreetSnapshot {
   streetName: string;
+  streetId: StreetId;
   mode: AppMode;
   locale: Locale;
   themeId: ThemeId;
@@ -197,11 +224,13 @@ export interface LightShopResult {
   newlyUnlockedProps: PublicPropId[];
   allScheduledOpenToday: boolean;
   checkin: CheckinRecord | null;
+  neighborVisit: NeighborVisitEvent | null;
 }
 
 export interface CreateShopInput {
   archetype: ArchetypeId;
   name: string;
+  streetId?: StreetId;
   slotIndex?: number;
   paletteVariant?: PaletteVariantId;
   iconKey?: string;
@@ -259,12 +288,12 @@ export interface BackupPayload {
   state: StreetState;
 }
 
-export type CompactShareArchetypeCode = 'c' | 'd' | 'b' | 'p';
+export type CompactShareArchetypeCode = 'c' | 'd' | 'b' | 'p' | 'r' | 'f';
 
 export type CompactSharePaletteCode = '0' | '1' | '2' | '3' | '4' | '5';
 
 export interface CompactShareShop {
-  /** c=coffee, d=diner, b=bookstore, p=botanical */
+  /** c=coffee, d=diner, b=bookstore, p=botanical, r=record, f=florist */
   a: CompactShareArchetypeCode;
   l: ShopLevel;
   n: string;
@@ -304,6 +333,8 @@ export interface PostcardRenderOptions {
   locale?: Locale;
   isNight?: boolean;
   showBrandStamp?: boolean;
+  edition?: PostcardEdition;
+  themeId?: ThemeId;
 }
 
 export interface ReceiptRenderOptions {
@@ -323,6 +354,8 @@ export interface ReceiptRenderOptions {
   quoteText?: string | null;
   quoteShopName?: string | null;
   isNight?: boolean;
+  edition?: PostcardEdition;
+  themeId?: ThemeId;
 }
 
 /** 儲存抽象層（Phase 1: IndexedDB + localStorage 降級；試玩/訪客: Memory；Phase 2: SQLite） */
@@ -348,8 +381,14 @@ export interface StreetStoreApi {
   initialSceneHint: { timeOfDay: number; isRaining: boolean } | null;
 
   state: StreetState;
-  /** 僅含未軟刪除之活躍店鋪（依 slotIndex 排序） */
+  /** 當前顯示街道（'main' 主街 / 'alley' 延伸巷弄） */
+  activeStreetId: StreetId;
+  /** 當前街道之活躍店鋪（依 slotIndex 排序，最多 6 店） */
   activeShops: HabitShop[];
+  /** 雙街所有未軟刪除之活躍店鋪（最多 12 店） */
+  allActiveShops: HabitShop[];
+  /** 各街道活躍店鋪數 */
+  streetShopCounts: Record<StreetId, number>;
   /** 僅含未軟刪除之活躍便條（依 createdAt 新到舊排序） */
   activeMemos: MemoNote[];
   /** 給 3D 引擎 syncStreet() 直接餵入的衍生快照 */
@@ -381,7 +420,11 @@ export interface StreetStoreApi {
 
   // ── 街道與店鋪操作 ──
   setStreetName: (name: string) => void;
+  switchStreet: (streetId: StreetId) => void;
+  setThemeId: (themeId: ThemeId) => void;
   createShop: (input: CreateShopInput) => HabitShop | null;
+  /** createShop 別名，保留相容與簡明呼叫 */
+  addShop: (input: CreateShopInput) => HabitShop | null;
   updateShop: (shopId: string, patch: UpdateShopInput) => HabitShop | null;
   deleteShop: (shopId: string) => boolean;
   lightShop: (shopId: string, now?: Date) => LightShopResult | null;
@@ -409,6 +452,7 @@ export interface StreetStoreApi {
 
 export const SCHEMA_VERSION = 1;
 export const MAX_STREET_SLOTS = 6;
+export const MAX_TOTAL_SLOTS = 12;
 export const MAX_MEMO_LENGTH = 140;
 export const MAX_SHOP_NAME_LENGTH = 18;
 export const MAX_STREET_NAME_LENGTH = 16;
@@ -533,6 +577,46 @@ export const ARCHETYPE_CATALOG: Record<ArchetypeId, ArchetypeMeta> = {
       awningA: '#7A9A7E',
       awningB: '#F5EFE6',
       accent: '#C48B5C',
+    },
+  },
+  record: {
+    id: 'record',
+    emoji: '💿',
+    label: '深夜唱片行',
+    defaultShopName: '黑膠唱片行',
+    recommendedHabits: ['聽音樂', '練樂器', '放空', '寫歌', '伸展'],
+    tierNames: {
+      1: '街角黑膠推車',
+      2: '騎樓復古唱片舖',
+      3: '二樓爵士黑膠屋',
+      4: '屋頂唱盤音樂地標',
+    },
+    defaultPalette: {
+      wall: '#E3D5C3',
+      roof: '#4A4E59',
+      awningA: '#A85844',
+      awningB: '#F3EAD8',
+      accent: '#D29A4E',
+    },
+  },
+  florist: {
+    id: 'florist',
+    emoji: '💐',
+    label: '花香手作屋',
+    defaultShopName: '花香手作屋',
+    recommendedHabits: ['插花', '手作', '畫畫', '整理桌面', '芳香放鬆'],
+    tierNames: {
+      1: '木箱鮮花推車',
+      2: '玻璃雨棚花藝舖',
+      3: '二樓垂吊花香工坊',
+      4: '屋頂玻璃花房地標',
+    },
+    defaultPalette: {
+      wall: '#F2E8DE',
+      roof: '#8A7E78',
+      awningA: '#C98A8B',
+      awningB: '#F7F1E8',
+      accent: '#7D9B7E',
     },
   },
 };
